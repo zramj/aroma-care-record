@@ -1290,12 +1290,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .client-feedback-closed strong { color: var(--primary-deep); font-size: 15px; }
 .client-feedback-closed p { margin: 3px 0 0; color: var(--secondary); font-size: 14px; line-height: 1.65; }
 
+.client-feedback-page .client-page-heading h1 { margin: 0; }
 .client-feedback-product-context { display: grid; gap: 3px; margin: -8px 0 18px; padding: 15px 17px; border: 1px solid var(--floating-bluegreen-border); border-radius: 13px; background: var(--floating-bluegreen); }
 .client-feedback-product-context span { color: var(--floating-bluegreen-strong); font-size: 14px; font-weight: 750; }
 .client-feedback-product-context strong { color: var(--primary-deep); font-size: 17px; }
 .client-feedback-product-context small { color: var(--secondary); font-size: 14px; }
 
 .client-feedback-form { display: grid; gap: 12px; }
+.client-feedback-form .client-field textarea { height: 76px; min-height: 76px; }
+@supports (field-sizing: content) {
+  .client-feedback-form .client-field textarea { height: auto; field-sizing: content; resize: none; }
+}
+.client-feedback-page > .submit-boundary-note p { margin: 0; }
 .feedback-question-card { overflow: hidden; border: 1px solid var(--border); border-radius: 15px; background: #fff; }
 .feedback-question-heading { display: grid; grid-template-columns: 32px 1fr; align-items: start; gap: 10px; padding: 16px 18px; border-bottom: 1px solid var(--border); background: #fafbf9; }
 .feedback-question-heading > span { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: var(--floating-bluegreen); color: var(--floating-bluegreen-strong); font-family: Georgia, serif; font-size: 15px; font-weight: 700; }

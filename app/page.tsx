@@ -5599,7 +5599,7 @@ function ClientFeedbackPage({ blend, form, submitted, onChange, onSubmit, onBack
     return (
       <div className="client-page client-feedback-page client-feedback-read-page">
         <button className="client-back-button" onClick={onBack}>← 返回目前芳香照護</button>
-        <header className="client-page-heading"><p className="client-kicker">CLI-04・使用回饋</p><h1>已送出的使用回饋</h1><p>以下是這次送出的原始內容，送出後不能修改。</p></header>
+        <header className="client-page-heading"><h1>已送出的使用回饋</h1></header>
         {blend && <div className="client-feedback-product-context"><span>對應產品</span><strong>{blend.productName}</strong><small>{blend.date.replaceAll("-", "／")}・{blend.productType}｜{blend.volume} mL</small></div>}
         <div className="feedback-review-list">
           <FeedbackQuestionCard number="1" title="整體使用感受"><p className="feedback-read-answer">{form.overall}</p></FeedbackQuestionCard>
@@ -5619,7 +5619,7 @@ function ClientFeedbackPage({ blend, form, submitted, onChange, onSubmit, onBack
   return (
     <div className="client-page client-feedback-page">
       <button className="client-back-button" onClick={onBack}>← 返回目前芳香照護</button>
-      <header className="client-page-heading"><p className="client-kicker">CLI-04・使用回饋</p><h1>告訴芳療師使用感受</h1><p>共 5 題。每筆調油紀錄最多送出一次，送出後不能修改。</p></header>
+      <header className="client-page-heading"><h1>告訴芳療師使用感受</h1></header>
       {blend && <div className="client-feedback-product-context"><span>本次回饋對應</span><strong>{blend.productName}</strong><small>{blend.date.replaceAll("-", "／")}・{blend.productType}｜{blend.volume} mL</small></div>}
       <div className="client-feedback-form">
         <FeedbackQuestionCard number="1" title="整體使用感受">
@@ -5639,7 +5639,7 @@ function ClientFeedbackPage({ blend, form, submitted, onChange, onSubmit, onBack
           <ClientTextarea ariaLabel="其他想告訴芳療師的內容" value={form.other} onChange={(value) => update("other", value)} />
         </FeedbackQuestionCard>
       </div>
-      <div className="submit-boundary-note"><strong>送出前請再確認</strong><p>送出後芳療師會看到完整原始回答，這筆回饋不能再修改或重複送出。</p></div>
+      <div className="submit-boundary-note"><p>送出後將無法修改，請確認填寫內容。</p></div>
       <footer className="questionnaire-actions"><button className="client-secondary-button" onClick={onBack}>取消</button><button className="client-primary-button" disabled={!complete} onClick={onSubmit}>送出使用回饋</button></footer>
     </div>
   );
