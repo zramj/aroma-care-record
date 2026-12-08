@@ -1240,7 +1240,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .feedback-sent-state p { margin: 2px 0 0; color: var(--secondary); font-size: 14px; }
 .client-care-footer { margin: 25px 0 0; color: #8d9390; font-size: 14px; text-align: center; }
 
-.client-care-heading { width: min(430px, 100%); margin-right: auto; margin-left: auto; }
+.client-care-page .client-care-heading { width: min(430px, 100%); margin: 0 auto 16px; }
 .client-care-tabs { position: sticky; top: 68px; z-index: 60; display: grid; width: min(430px, 100%); grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0 auto 18px; padding: 4px; border: 1px solid var(--border); border-radius: 13px; background: #eef1ef; box-shadow: 0 1px 0 rgba(45,55,51,.04); }
 .client-care-tabs button { min-height: 43px; padding: 8px 6px; border: 0; border-radius: 9px; background: transparent; color: #68716c; font-size: 15px; font-weight: 700; cursor: pointer; }
 .client-care-tabs button:hover { background: rgba(255,255,255,.62); color: var(--primary-deep); }
@@ -1251,6 +1251,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .client-care-empty-state > span { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 13px; border-radius: 14px; background: var(--primary-soft); color: var(--primary); font-size: 19px; }
 .client-care-empty-state strong { font-size: 17px; }
 .client-care-empty-state p { max-width: 330px; margin: 5px 0 0; color: var(--secondary); font-size: 14px; line-height: 1.75; }
+.client-care-physiology-action { margin-top: 20px; }
 .client-service-records { width: 100%; margin: 0; padding: 0; border-top: 0; }
 .client-service-records-heading { margin-bottom: 14px; }
 .client-service-records-heading h2 { margin: 0 0 5px; font-size: 21px; }
@@ -1274,10 +1275,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .client-snapshot-note > span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: #fff; color: var(--primary); }
 .client-snapshot-note p { margin: 0; color: var(--secondary); font-size: 14px; line-height: 1.65; }
 .client-snapshot-note strong { display: block; color: var(--primary-deep); font-size: 15px; }
-.submitted-questionnaire-note { display: grid; grid-template-columns: 36px 1fr; gap: 11px; margin-bottom: 14px; padding: 14px; border: 1px solid #d7e0da; border-radius: 12px; background: var(--primary-soft); }
-.submitted-questionnaire-note > span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--primary); color: #fff; }
-.submitted-questionnaire-note strong { font-size: 15px; }
-.submitted-questionnaire-note p { margin: 2px 0 0; color: var(--secondary); font-size: 14px; }
+.submitted-questionnaire-date { margin: 0 0 10px; color: var(--secondary); font-size: 13px; }
+.client-submitted-questionnaire .questionnaire-review-section-heading h2 { font-size: 17px; }
+.client-submitted-questionnaire .questionnaire-review-details > div { grid-template-columns: minmax(112px, .32fr) minmax(0, 1fr); }
+.client-submitted-questionnaire .questionnaire-review-details dt { color: var(--secondary); font-size: 14px; font-weight: 400; line-height: 1.65; overflow-wrap: anywhere; }
+.client-submitted-questionnaire .questionnaire-review-details dd { color: #464e4a; font-size: 15px; font-weight: 400; }
 .client-feedback-panel { width: min(430px, 100%); margin: 28px auto 0; padding: 21px; border: 1px solid var(--floating-bluegreen-border); border-radius: 17px; background: #fff; box-shadow: 0 10px 30px rgba(45,55,51,.045); }
 .client-feedback-panel-heading { margin-bottom: 14px; }
 .client-feedback-panel-heading p { margin: 0; color: var(--floating-bluegreen-strong); font-size: 14px; font-weight: 750; letter-spacing: .08em; }
@@ -1477,6 +1479,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .review-edit-button { min-width: 60px; padding: 8px 12px; }
   .questionnaire-review-details > div { grid-template-columns: 1fr; gap: 2px; padding: 11px 14px; }
   .questionnaire-review-details dt { font-weight: 650; }
+  .client-submitted-questionnaire .questionnaire-review-details > div { grid-template-columns: minmax(96px, .32fr) minmax(0, 1fr); gap: 12px; }
   .questionnaire-actions { position: sticky; bottom: calc(69px + env(safe-area-inset-bottom)); z-index: 20; margin-right: -4px; margin-left: -4px; padding: 8px 4px; background: linear-gradient(transparent, var(--page) 25%); }
   .client-privacy-page .questionnaire-actions, .client-login-page .questionnaire-actions { position: static; }
   .history-blend-summary { grid-template-columns: 1fr; gap: 12px; }

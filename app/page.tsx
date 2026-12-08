@@ -1134,6 +1134,15 @@ const INITIAL_QUESTIONNAIRE_SNAPSHOTS: QuestionnaireSnapshot[] = [
   },
 ];
 
+function formatQuestionnaireSubmissionDate(date: Date) {
+  return new Intl.DateTimeFormat("zh-TW", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: "Asia/Taipei",
+  }).format(date).replaceAll("/", "／");
+}
+
 const INITIAL_HISTORICAL_SERVICES: HistoricalService[] = [
   {
     id: "service-lin-202603",
@@ -1576,6 +1585,11 @@ export default function Home() {
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const demoClient = clients.find((client) => client.id === demoClientId) ?? clients[0];
   const demoClientServiceId = activeServiceIds[demoClient.id];
+  // The fallback snapshot created when closing a service uses its start date.
+  const demoClientQuestionnaireSnapshot = questionnaireSnapshots.find((snapshot) =>
+    snapshot.clientId === demoClient.id && snapshot.serviceId === demoClientServiceId &&
+    snapshot.id !== `questionnaire-${demoClient.id}-${demoClientServiceId}`,
+  );
   const demoClientBlends = (publishedBlends[demoClient.id] ?? [])
     .filter((blend) => blend.serviceId === demoClientServiceId);
   const demoClientBlend = demoClientBlends[0];
@@ -1664,7 +1678,7 @@ export default function Home() {
       id: `questionnaire-${demoClient.id}-${Date.now()}`,
       clientId: demoClient.id,
       serviceId: demoClientServiceId,
-      submittedAt: "2026／08／14",
+      submittedAt: formatQuestionnaireSubmissionDate(new Date()),
       data: cloneQuestionnaire(clientQuestionnaire),
     };
     setQuestionnaireSnapshots((current) => [snapshot, ...current.filter((item) => item.serviceId !== demoClientServiceId)]);
@@ -1738,7 +1752,7 @@ export default function Home() {
       id: `questionnaire-${demoClient.id}-${Date.now()}`,
       clientId: demoClient.id,
       serviceId: demoClientServiceId,
-      submittedAt: "2026／08／14",
+      submittedAt: formatQuestionnaireSubmissionDate(new Date()),
       data: snapshotData,
     };
     setQuestionnaireSnapshots((current) => [snapshot, ...current]);
@@ -2347,6 +2361,7 @@ export default function Home() {
         questionnaire={clientQuestionnaire}
         questionnaireStarted={clientQuestionnaireStarted}
         questionnaireSubmitted={clientQuestionnaireSubmitted}
+        questionnaireSubmittedAt={demoClientQuestionnaireSnapshot?.submittedAt}
         questionnaireStep={clientQuestionnaireStep}
         questionnaireReviewing={clientQuestionnaireReviewing}
         questionnaireEditingStep={clientQuestionnaireEditingStep}
@@ -4399,6 +4414,7 @@ function ClientExperience({
   questionnaire,
   questionnaireStarted,
   questionnaireSubmitted,
+  questionnaireSubmittedAt,
   questionnaireStep,
   questionnaireReviewing,
   questionnaireEditingStep,
@@ -4461,6 +4477,7 @@ function ClientExperience({
   questionnaire: QuestionnaireData;
   questionnaireStarted: boolean;
   questionnaireSubmitted: boolean;
+  questionnaireSubmittedAt?: string;
   questionnaireStep: number;
   questionnaireReviewing: boolean;
   questionnaireEditingStep: number | null;
@@ -4512,6 +4529,13 @@ function ClientExperience({
   const showPrivacy = view === "client-privacy";
   const showLogin = !loggedIn || view === "client-login";
   const currentView = showLogin && !showPrivacy ? "client-login" : view;
+  const openPhysiologyUpdate = () => onNavigate("client-update-physiology");
+  const questionnaireAction = !questionnaireSubmitted && client.status === "等待填寫生理概況"
+    ? {
+        label: physiologyUpdateRequired ? "更新生理概況" : questionnaireStarted ? "繼續填寫" : "填寫生理概況",
+        onClick: physiologyUpdateRequired ? openPhysiologyUpdate : onStartQuestionnaire,
+      }
+    : undefined;
 
   return (
     <div className={`client-app ${loggedIn ? "client-app-logged-in" : ""}`}>
@@ -4537,7 +4561,7 @@ function ClientExperience({
             careViewed={careViewed}
             feedbackSubmitted={latestFeedbackSubmitted}
             onQuestionnaire={onStartQuestionnaire}
-            onUpdateQuestionnaire={() => onNavigate("client-update-physiology")}
+            onUpdateQuestionnaire={openPhysiologyUpdate}
             onOpenPhysiology={() => onOpenCare("physiology")}
             onOpenCare={() => onOpenCare("care-book")}
             onOpenFeedback={() => onOpenFeedback(blend?.id)}
@@ -4588,6 +4612,8 @@ function ClientExperience({
                 serviceActive={client.status !== "已完成"}
                 questionnaire={questionnaire}
                 questionnaireSubmitted={questionnaireSubmitted}
+                questionnaireSubmittedAt={questionnaireSubmittedAt}
+                questionnaireAction={questionnaireAction}
                 feedbackForm={latestFeedbackForm}
                 feedbackSubmitted={latestFeedbackSubmitted}
                 activeTab={careTab}
@@ -5310,20 +5336,16 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
   );
 }
 
-function ClientSubmittedQuestionnaire({ data }: { data: QuestionnaireData }) {
+function ClientSubmittedQuestionnaire({ data, submittedAt }: { data: QuestionnaireData; submittedAt?: string }) {
   const display = (value: string) => value.trim() || "未填寫";
   const displayList = (values: string[]) => values.length ? values.join("、") : "未勾選";
   const summaries = [
     {
       title: "基本資料",
       details: [
-        { label: "姓名", value: display(data.name) },
         { label: "性別", value: data.gender === "其他" ? display(data.genderOther) : display(data.gender) },
         { label: "年齡", value: data.age ? `${data.age} 歲` : "未填寫" },
         { label: "職業", value: display(data.occupation) },
-        { label: "電話", value: display(data.phone) },
-        { label: "Email", value: display(data.email) },
-        { label: "LINE ID", value: display(data.lineId) },
       ],
     },
     {
@@ -5389,11 +5411,11 @@ function ClientSubmittedQuestionnaire({ data }: { data: QuestionnaireData }) {
 
   return (
     <div className="client-submitted-questionnaire">
-      <div className="submitted-questionnaire-note"><span aria-hidden="true">✓</span><div><strong>生理概況已送出</strong><p>以下為送出當時的內容，送出後不能自行修改。</p></div></div>
+      {submittedAt && <p className="submitted-questionnaire-date">填寫日期：{submittedAt}</p>}
       <div className="questionnaire-review-list">
-        {summaries.map((item, index) => (
+        {summaries.map((item) => (
           <section key={item.title}>
-            <header className="questionnaire-review-section-heading"><div><span>{index + 1}／8</span><h2>{item.title}</h2></div></header>
+            <header className="questionnaire-review-section-heading"><h2>{item.title}</h2></header>
             <dl className="questionnaire-review-details">
               {item.details.map((detail) => <div key={`${item.title}-${detail.label}`}><dt>{detail.label}</dt><dd>{detail.value}</dd></div>)}
             </dl>
@@ -5439,6 +5461,8 @@ function ClientCarePage({
   serviceActive,
   questionnaire,
   questionnaireSubmitted,
+  questionnaireSubmittedAt,
+  questionnaireAction,
   feedbackForm,
   feedbackSubmitted,
   activeTab,
@@ -5453,6 +5477,8 @@ function ClientCarePage({
   serviceActive: boolean;
   questionnaire: QuestionnaireData;
   questionnaireSubmitted: boolean;
+  questionnaireSubmittedAt?: string;
+  questionnaireAction?: { label: string; onClick: () => void };
   feedbackForm: ClientFeedbackForm;
   feedbackSubmitted: boolean;
   activeTab: ClientCareTab;
@@ -5472,7 +5498,6 @@ function ClientCarePage({
     <div className="client-page client-care-page">
       <header className="client-page-heading client-care-heading">
         <h1>目前芳香照護</h1>
-        <p>查看本次服務的生理概況、照護書與使用回饋。</p>
       </header>
 
       <nav className="client-care-tabs" role="tablist" aria-label="目前芳香照護內容">
@@ -5481,8 +5506,14 @@ function ClientCarePage({
 
       <section className="client-care-tab-panel" id={`client-care-panel-${activeTab}`} role="tabpanel" aria-labelledby={`client-care-tab-${activeTab}`}>
         {activeTab === "physiology" && (questionnaireSubmitted
-          ? <ClientSubmittedQuestionnaire data={questionnaire} />
-          : <ClientCareEmptyState symbol="▤" title="尚未送出生理概況" description="完成並送出生理概況後，本次問卷內容會保留在這裡。" />)}
+          ? <ClientSubmittedQuestionnaire data={questionnaire} submittedAt={questionnaireSubmittedAt} />
+          : <ClientCareEmptyState symbol="▤" title="尚未送出生理概況" description="完成並送出生理概況後，本次問卷內容會保留在這裡。">
+              {questionnaireAction && (
+                <button type="button" className="client-primary-button client-care-physiology-action" onClick={questionnaireAction.onClick}>
+                  {questionnaireAction.label}
+                </button>
+              )}
+            </ClientCareEmptyState>)}
 
         {activeTab === "care-book" && (blend
           ? <CareBookPreview blend={blend} />
@@ -5547,8 +5578,8 @@ function ClientPastCarePage({ client, blend, onBack }: { client: Client; blend: 
   );
 }
 
-function ClientCareEmptyState({ symbol, title, description }: { symbol: string; title: string; description: string }) {
-  return <div className="client-care-empty-state"><span aria-hidden="true">{symbol}</span><strong>{title}</strong><p>{description}</p></div>;
+function ClientCareEmptyState({ symbol, title, description, children }: { symbol: string; title: string; description: string; children?: ReactNode }) {
+  return <div className="client-care-empty-state"><span aria-hidden="true">{symbol}</span><strong>{title}</strong><p>{description}</p>{children}</div>;
 }
 
 function ClientFeedbackTabContent({ blend, form, feedback, submitted, serviceActive, onFeedback }: { blend: PublishedBlend; form: ClientFeedbackForm; feedback?: FeedbackRecord; submitted: boolean; serviceActive: boolean; onFeedback: () => void }) {
