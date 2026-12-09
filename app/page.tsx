@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronRight, FlaskConical, HeartHandshake, History, House, MessageSquareText, UserRound } from "lucide-react";
 
 type View =
@@ -26,6 +26,8 @@ type View =
   | "client-history"
   | "client-history-detail"
   | "client-update-physiology"
+  | "client-update-profile"
+  | "client-update-privacy"
   | "client-profile";
 type DemoRole = "therapist" | "client";
 type ClientCareTab = "physiology" | "care-book" | "feedback" | "records";
@@ -219,6 +221,8 @@ type HistoricalService = {
 
 type CarryForwardSection = "lifestyle" | "skinAllergy" | "physiology" | "medical";
 type CarryForwardModes = Record<CarryForwardSection, "unchanged" | "edit">;
+type ReturningQuestionnaireProgress = { step: number; reviewing: boolean; editing: boolean };
+type ReturningQuestionnaireIssue = { step: number; field: string };
 
 type MaterialCategory =
   | "精油"
@@ -821,6 +825,19 @@ const CLIENT_QUESTION_SECTIONS = [
   "療程使用同意",
 ] as const;
 
+const RETURNING_QUESTION_SECTIONS = [
+  "基本與聯絡資料",
+  "飲食與生活習慣",
+  "肌膚與過敏狀況",
+  "生理狀況",
+  "用藥、治療與手術紀錄",
+  "本次重新填寫",
+  "本次使用同意",
+] as const;
+
+const LAST_RETURNING_STEP = RETURNING_QUESTION_SECTIONS.length - 1;
+const INITIAL_RETURNING_PROGRESS: ReturningQuestionnaireProgress = { step: 0, reviewing: false, editing: false };
+
 const FIRST_QUESTIONNAIRE_LINE_ID_LABEL = "LINE ID（選填）";
 
 const FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS = [
@@ -952,20 +969,26 @@ function prepareFirstQuestionnaireSubmission(data: QuestionnaireData): Questionn
   return submission;
 }
 
-function makeReturningQuestionnaire(previous: QuestionnaireData, profile: ClientProfile): QuestionnaireData {
+function withLatestQuestionnaireProfile(data: QuestionnaireData, profile: ClientProfile): QuestionnaireData {
   return {
-    ...cloneQuestionnaire(previous),
+    ...data,
     name: profile.name,
     gender: profile.gender,
-    age: profile.age.replace(" 歲", ""),
+    age: profile.age === "未填寫" ? "" : profile.age.replace(" 歲", ""),
     occupation: profile.occupation,
     phone: profile.phone,
     email: profile.email,
     lineId: profile.lineId,
+  };
+}
+
+function makeReturningQuestionnaire(previous: QuestionnaireData, profile: ClientProfile): QuestionnaireData {
+  return {
+    ...withLatestQuestionnaireProfile(cloneQuestionnaire(previous), profile),
     sleep: "",
     sleepIssues: [],
     sleepOther: "",
-    stress: 5,
+    stress: null,
     emotionNote: "",
     careNeeds: [],
     careNeedsOther: "",
@@ -976,6 +999,53 @@ function makeReturningQuestionnaire(previous: QuestionnaireData, profile: Client
     consentCare: false,
     consentPrivacy: false,
   };
+}
+
+function returningBaseline(data: QuestionnaireData): QuestionnaireData {
+  // Older Demo records can represent an affirmative allergy answer as "有".
+  return { ...data, allergy: data.allergy === "有" ? "有，請補充" : data.allergy };
+}
+
+function resolveReturningQuestionnaire(draft: QuestionnaireData, previous: QuestionnaireData, modes: CarryForwardModes) {
+  const lifestyle = modes.lifestyle === "unchanged" ? previous : draft;
+  const skin = modes.skinAllergy === "unchanged" ? previous : draft;
+  const physiology = modes.physiology === "unchanged" ? previous : draft;
+  const medical = modes.medical === "unchanged" ? previous : draft;
+  return {
+    ...draft,
+    diet: lifestyle.diet,
+    lifestyle: lifestyle.lifestyle,
+    skin: skin.skin,
+    allergy: skin.allergy,
+    allergyDetail: skin.allergyDetail,
+    physiology: physiology.physiology,
+    physiologyOther: physiology.physiologyOther,
+    medication: medical.medication,
+    medicationDetail: medical.medicationDetail,
+    treatment: medical.treatment,
+    treatmentDetail: medical.treatmentDetail,
+    surgery: medical.surgery,
+    surgeryDetail: medical.surgeryDetail,
+  };
+}
+
+function returningQuestionnaireIssue(data: QuestionnaireData, step?: number): ReturningQuestionnaireIssue | undefined {
+  for (const question of FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS) {
+    const questionStep = question.step === 2 ? 2 : 4;
+    if ((step === undefined || step === questionStep) && firstQuestionnaireIssue(question, data)) {
+      return { step: questionStep, field: `first-questionnaire-${question.key}` };
+    }
+  }
+  if (step === undefined || step === 5) {
+    if (!data.sleep) return { step: 5, field: "update-sleep" };
+    if (data.stress === null || !Number.isInteger(data.stress) || data.stress < 1 || data.stress > 10) return { step: 5, field: "update-questionnaire-stress" };
+    if (!data.careNeeds.length) return { step: 5, field: "update-care-needs" };
+    if (!data.scentPreference.trim()) return { step: 5, field: "update-scent-preference" };
+    if (!data.avoidScents.trim()) return { step: 5, field: "update-avoid-scents" };
+  }
+  if ((step === undefined || step === LAST_RETURNING_STEP) && !hasQuestionnaireConsent(data)) {
+    return { step: LAST_RETURNING_STEP, field: "update-consent" };
+  }
 }
 
 function profileFromClient(client: Client, previous?: QuestionnaireData): ClientProfile {
@@ -1198,9 +1268,16 @@ const INITIAL_QUESTIONNAIRE_SNAPSHOTS: QuestionnaireSnapshot[] = [
     submittedAt: "2026／08／09",
     data: cloneQuestionnaire(XU_CURRENT_QUESTIONNAIRE),
   },
+  {
+    id: "questionnaire-lin-20260814",
+    clientId: "lin",
+    serviceId: INITIAL_ACTIVE_SERVICE_IDS.lin,
+    submittedAt: "2026／08／14",
+    data: cloneQuestionnaire(INITIAL_QUESTIONNAIRE),
+  },
 ];
 
-function formatQuestionnaireSubmissionDate(date: Date) {
+function formatTaipeiDate(date: Date) {
   return new Intl.DateTimeFormat("zh-TW", {
     year: "numeric",
     month: "2-digit",
@@ -1595,8 +1672,10 @@ export default function Home() {
   const [activeHistoryBlendId, setActiveHistoryBlendId] = useState<string | null>(null);
   const [clientPhysiologyUpdateRequired, setClientPhysiologyUpdateRequired] = useState(false);
   const [clientUpdateStarted, setClientUpdateStarted] = useState(false);
+  const [clientUpdateProgress, setClientUpdateProgress] = useState(INITIAL_RETURNING_PROGRESS);
   const [clientUpdateDraft, setClientUpdateDraft] = useState<QuestionnaireData>(() => makeReturningQuestionnaire(INITIAL_QUESTIONNAIRE, INITIAL_CLIENT_PROFILE));
   const [clientCarryForwardModes, setClientCarryForwardModes] = useState<CarryForwardModes>(INITIAL_CARRY_FORWARD_MODES);
+  const submittedUpdateService = useRef<string | null>(null);
   const [clientCareViewed, setClientCareViewed] = useState(false);
   const [clientCareTab, setClientCareTab] = useState<ClientCareTab>("care-book");
   const [clientPastCareBlendId, setClientPastCareBlendId] = useState<string | null>(null);
@@ -1644,17 +1723,15 @@ export default function Home() {
     snapshot.clientId === activeClient.id && snapshot.serviceId === activeClientServiceId,
   );
   const activeClientPreviousQuestionnaireSnapshot = questionnaireSnapshots
-    .filter((snapshot) => snapshot.clientId === activeClient.id && snapshot.serviceId !== activeClientServiceId)
+    .filter((snapshot) => snapshot.clientId === activeClient.id && snapshot.serviceId !== activeClientServiceId && snapshot.submittedAt)
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
   const activeClientHistoricalServices = adminHistoricalServices
     .filter((service) => service.clientId === activeClient.id)
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const demoClient = clients.find((client) => client.id === demoClientId) ?? clients[0];
   const demoClientServiceId = activeServiceIds[demoClient.id];
-  // The fallback snapshot created when closing a service uses its start date.
   const demoClientQuestionnaireSnapshot = questionnaireSnapshots.find((snapshot) =>
-    snapshot.clientId === demoClient.id && snapshot.serviceId === demoClientServiceId &&
-    snapshot.id !== `questionnaire-${demoClient.id}-${demoClientServiceId}`,
+    snapshot.clientId === demoClient.id && snapshot.serviceId === demoClientServiceId,
   );
   const demoClientBlends = (publishedBlends[demoClient.id] ?? [])
     .filter((blend) => blend.serviceId === demoClientServiceId);
@@ -1680,9 +1757,20 @@ export default function Home() {
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const activeHistoryService = demoClientHistoricalServices.find((service) => service.id === activeHistoryServiceId) ?? demoClientHistoricalServices[0];
   const latestQuestionnaireSnapshot = questionnaireSnapshots
-    .filter((snapshot) => snapshot.clientId === demoClient.id && snapshot.serviceId !== demoClientServiceId)
+    .filter((snapshot) => snapshot.clientId === demoClient.id && snapshot.serviceId !== demoClientServiceId && snapshot.submittedAt)
     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
   const activeMaterial = materials.find((material) => material.id === activeMaterialId);
+
+  useEffect(() => {
+    if (!clientPhysiologyUpdateRequired || !clientUpdateStarted) return;
+    // The Demo keeps its active service and draft in memory, even when navigating within the app.
+    function warnBeforeExit(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warnBeforeExit);
+    return () => window.removeEventListener("beforeunload", warnBeforeExit);
+  }, [clientPhysiologyUpdateRequired, clientUpdateStarted]);
 
   const filteredClients = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -1749,7 +1837,7 @@ export default function Home() {
       id: `questionnaire-${demoClient.id}-${now.getTime()}`,
       clientId: demoClient.id,
       serviceId: demoClientServiceId,
-      submittedAt: formatQuestionnaireSubmissionDate(now),
+      submittedAt: formatTaipeiDate(now),
       data: submittedData,
     };
     setQuestionnaireSnapshots((current) => [snapshot, ...current]);
@@ -1796,55 +1884,40 @@ export default function Home() {
 
   function updateClientCarryForwardMode(section: CarryForwardSection, mode: "unchanged" | "edit") {
     setClientCarryForwardModes((current) => ({ ...current, [section]: mode }));
-    if (mode !== "unchanged") return;
-    setClientUpdateDraft((current) => {
-      if (section === "lifestyle") return { ...current, diet: clientQuestionnaire.diet, lifestyle: [...clientQuestionnaire.lifestyle] };
-      if (section === "skinAllergy") return { ...current, skin: [...clientQuestionnaire.skin], allergy: clientQuestionnaire.allergy, allergyDetail: clientQuestionnaire.allergyDetail };
-      if (section === "physiology") return { ...current, physiology: [...clientQuestionnaire.physiology], physiologyOther: clientQuestionnaire.physiologyOther };
-      return {
-        ...current,
-        medication: clientQuestionnaire.medication,
-        medicationDetail: clientQuestionnaire.medicationDetail,
-        treatment: clientQuestionnaire.treatment,
-        treatmentDetail: clientQuestionnaire.treatmentDetail,
-        surgery: clientQuestionnaire.surgery,
-        surgeryDetail: clientQuestionnaire.surgeryDetail,
-      };
-    });
   }
 
   function startClientPhysiologyUpdate() {
     setClientUpdateStarted(true);
-    navigate("client-update-physiology");
   }
 
   function submitClientPhysiologyUpdate() {
-    const snapshotData: QuestionnaireData = {
-      ...cloneQuestionnaire(clientUpdateDraft),
-      name: clientProfile.name,
-      gender: clientProfile.gender,
-      age: clientProfile.age.replace(" 歲", ""),
-      occupation: clientProfile.occupation,
-      phone: clientProfile.phone,
-      email: clientProfile.email,
-      lineId: clientProfile.lineId,
-    };
+    if (!clientPhysiologyUpdateRequired || !clientUpdateProgress.reviewing
+      || !demoClientServiceId || demoClient.status !== "等待填寫生理概況"
+      || demoClientQuestionnaireSnapshot || submittedUpdateService.current === demoClientServiceId) return;
+    const answers = resolveReturningQuestionnaire(clientUpdateDraft, clientQuestionnaire, clientCarryForwardModes);
+    if (returningQuestionnaireIssue(answers)) return;
+
+    const snapshotData = prepareFirstQuestionnaireSubmission(withLatestQuestionnaireProfile(answers, clientProfile));
+    const now = new Date();
     const snapshot: QuestionnaireSnapshot = {
-      id: `questionnaire-${demoClient.id}-${Date.now()}`,
+      id: `questionnaire-${demoClient.id}-${now.getTime()}`,
       clientId: demoClient.id,
       serviceId: demoClientServiceId,
-      submittedAt: formatQuestionnaireSubmissionDate(new Date()),
+      submittedAt: formatTaipeiDate(now),
       data: snapshotData,
     };
-    setQuestionnaireSnapshots((current) => [snapshot, ...current]);
+    submittedUpdateService.current = demoClientServiceId;
+    setQuestionnaireSnapshots((current) => current.some((record) => record.clientId === snapshot.clientId && record.serviceId === snapshot.serviceId)
+      ? current
+      : [snapshot, ...current]);
     setClientQuestionnaire(snapshotData);
     setClientQuestionnaireStarted(true);
     setClientQuestionnaireSubmitted(true);
     setClientPhysiologyUpdateRequired(false);
     setClientUpdateStarted(false);
+    setClientUpdateProgress(INITIAL_RETURNING_PROGRESS);
     setClientCarryForwardModes(INITIAL_CARRY_FORWARD_MODES);
     updateClientStatus(demoClient.id, "問卷待確認");
-    setClients((current) => current.map((client) => client.id === demoClient.id ? { ...client, lastUpdated: "剛剛" } : client));
     navigate("client-home");
   }
 
@@ -1943,6 +2016,9 @@ export default function Home() {
   }
 
   function saveClientProfile() {
+    const nextProfile = { ...clientProfileDraft, lineId: clientProfileDraft.lineId.trim() };
+    const now = new Date();
+    const changedTime = now.toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     const labels: Record<"name" | "phone" | "email" | "lineId", string> = {
       name: "姓名",
       phone: "電話",
@@ -1951,25 +2027,25 @@ export default function Home() {
     };
     const keys = Object.keys(labels) as Array<keyof typeof labels>;
     const changes = keys
-      .filter((key) => clientProfile[key] !== clientProfileDraft[key])
+      .filter((key) => clientProfile[key] !== nextProfile[key])
       .map((key) => ({
         field: labels[key],
         before: clientProfile[key] || "未填寫",
-        after: clientProfileDraft[key] || "未填寫",
-        changedAt: "2026／08／12 18:36",
+        after: nextProfile[key] || "未填寫",
+        changedAt: `${formatTaipeiDate(now)} ${changedTime}`,
       }));
     if (changes.length === 0) {
       setClientProfileEditing(false);
       return;
     }
     recordClientProfileChanges(changes);
-    setClientProfile(clientProfileDraft);
+    setClientProfile(nextProfile);
     setClients((current) => current.map((client) => client.id === demoClient.id ? {
       ...client,
-      name: clientProfileDraft.name,
-      phone: clientProfileDraft.phone,
-      email: clientProfileDraft.email,
-      lineId: clientProfileDraft.lineId,
+      name: nextProfile.name,
+      phone: nextProfile.phone,
+      email: nextProfile.email,
+      lineId: nextProfile.lineId,
       lastUpdated: "剛剛",
     } : client));
     setClientProfileEditing(false);
@@ -2084,11 +2160,11 @@ export default function Home() {
     }
   }
 
-  function updateClientStatus(clientId: string, status: ClientStatus) {
+  function updateClientStatus(clientId: string, status: ClientStatus, serviceStart?: string) {
     setClients((current) =>
       current.map((client) =>
         client.id === clientId
-          ? { ...client, status, lastUpdated: "剛剛", recentService: "2026／08" }
+          ? { ...client, status, lastUpdated: "剛剛", recentService: serviceStart?.slice(0, 7) ?? client.recentService }
           : client,
       ),
     );
@@ -2109,34 +2185,31 @@ export default function Home() {
       .map((feedback) => ({ ...feedback }));
 
     if (serviceBlends.length > 0) {
-      const submittedAt = serviceStarts[clientId] ?? "2026／08／12";
+      const startedAt = serviceStarts[clientId];
       const storedQuestionnaire = questionnaireSnapshots.find((snapshot) => snapshot.clientId === clientId && snapshot.serviceId === serviceId);
       const clientForArchive = clients.find((client) => client.id === clientId) ?? demoClient;
       const fallbackProfile = profileFromClient(clientForArchive);
       const questionnaireSnapshot: QuestionnaireSnapshot = {
-        id: `questionnaire-${clientId}-${serviceId}`,
+        id: storedQuestionnaire?.id ?? `questionnaire-${clientId}-${serviceId}`,
         clientId,
         serviceId,
-        submittedAt,
+        submittedAt: storedQuestionnaire?.submittedAt ?? "",
         data: cloneQuestionnaire(storedQuestionnaire?.data ?? (clientId === demoClient.id ? clientQuestionnaire : makeFirstQuestionnaire(fallbackProfile))),
       };
-      const monthParts = submittedAt.match(/(\d{4})／(\d{2})/);
+      const monthParts = startedAt.match(/(\d{4})／(\d{2})/);
       const monthLabel = monthParts ? `${monthParts[1]} 年 ${Number(monthParts[2])} 月` : "本次服務";
       const archive: HistoricalService = {
         id: serviceId,
         clientId,
         monthLabel,
-        startedAt: submittedAt,
-        completedAt: "2026／08／14",
+        startedAt,
+        completedAt: formatTaipeiDate(new Date()),
         status: "已完成",
         summary: serviceBlends[0]?.care.direction || "個人芳香照護",
         questionnaire: questionnaireSnapshot,
         blends: serviceBlends,
         feedbacks: serviceFeedbacks,
       };
-      setQuestionnaireSnapshots((current) => current.some((snapshot) => snapshot.serviceId === serviceId)
-        ? current
-        : [questionnaireSnapshot, ...current]);
       setHistoricalServices((current) => current.some((service) => service.id === serviceId)
         ? current
         : [archive, ...current]);
@@ -2146,17 +2219,22 @@ export default function Home() {
     updateClientStatus(clientId, "已完成");
   }
 
-  function startNewService(clientId: string) {
+  function canReplaceDemoQuestionnaire() {
+    return !clientPhysiologyUpdateRequired || !clientUpdateStarted
+      || window.confirm("目前的生理概況尚未送出。切換 Demo 個案會清除這份草稿。要繼續嗎？");
+  }
+
+  function startNewService(clientId: string, startedAt = formatTaipeiDate(new Date())) {
     const client = clients.find((item) => item.id === clientId);
-    if (!client) return;
+    if (!client || client.status !== "已完成" || !canReplaceDemoQuestionnaire()) return false;
     const previousSnapshot = questionnaireSnapshots
-      .filter((snapshot) => snapshot.clientId === clientId)
+      .filter((snapshot) => snapshot.clientId === clientId && snapshot.submittedAt)
       .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
-    const previousQuestionnaire = cloneQuestionnaire(previousSnapshot?.data ?? makeFirstQuestionnaire(profileFromClient(client)));
+    const previousQuestionnaire = returningBaseline(previousSnapshot?.data ?? makeFirstQuestionnaire(profileFromClient(client)));
     const nextProfile = profileFromClient(client, previousQuestionnaire);
     const nextServiceId = `service-${clientId}-${Date.now()}`;
-    updateClientStatus(clientId, "等待填寫生理概況");
-    setServiceStarts((current) => ({ ...current, [clientId]: "2026／08／13" }));
+    updateClientStatus(clientId, "等待填寫生理概況", startedAt);
+    setServiceStarts((current) => ({ ...current, [clientId]: startedAt }));
     setActiveServiceIds((current) => ({ ...current, [clientId]: nextServiceId }));
     setDraftBlendClientIds((current) => current.filter((id) => id !== clientId));
     setBlendDrafts((current) => {
@@ -2180,15 +2258,18 @@ export default function Home() {
     setClientQuestionnaireReviewing(false);
     setClientPhysiologyUpdateRequired(true);
     setClientUpdateStarted(false);
+    setClientUpdateProgress(INITIAL_RETURNING_PROGRESS);
     setClientUpdateDraft(makeReturningQuestionnaire(previousQuestionnaire, nextProfile));
     setClientCarryForwardModes(INITIAL_CARRY_FORWARD_MODES);
     setClientCareViewed(false);
     setClientPastCareBlendId(null);
     setClientFeedbackBlendId("");
     setClientFeedbackDrafts({});
+    return true;
   }
 
   function createClient(client: Client, note?: string, serviceStart?: string) {
+    if (!canReplaceDemoQuestionnaire()) return false;
     const profile = { ...profileFromClient(client), gender: "未填寫" };
     const questionnaire = { ...makeFirstQuestionnaire(profile), stress: null };
     setClients((current) => [client, ...current]);
@@ -2223,6 +2304,7 @@ export default function Home() {
         [client.id]: [{ id: `${client.id}-initial-note`, content: note.trim(), time: "剛剛" }],
       }));
     }
+    return true;
   }
 
   function addInternalNote(clientId: string, content: string) {
@@ -2452,10 +2534,10 @@ export default function Home() {
         questionnaireEditingStep={clientQuestionnaireEditingStep}
         physiologyUpdateRequired={clientPhysiologyUpdateRequired}
         updateStarted={clientUpdateStarted}
+        updateProgress={clientUpdateProgress}
         updateDraft={clientUpdateDraft}
         carryForwardModes={clientCarryForwardModes}
-        previousQuestionnaire={latestQuestionnaireSnapshot?.data ?? INITIAL_QUESTIONNAIRE}
-        previousQuestionnaireDate={latestQuestionnaireSnapshot?.submittedAt ?? "2026／03／12"}
+        previousQuestionnaireDate={latestQuestionnaireSnapshot?.submittedAt}
         careViewed={clientCareViewed}
         careTab={clientCareTab}
         feedbackForm={clientFeedbackForm}
@@ -2480,6 +2562,7 @@ export default function Home() {
         onQuestionnaireEditingStepChange={setClientQuestionnaireEditingStep}
         onQuestionnaireSubmit={submitClientQuestionnaire}
         onStartPhysiologyUpdate={startClientPhysiologyUpdate}
+        onUpdateProgressChange={setClientUpdateProgress}
         onUpdateDraftChange={updateClientUpdateDraft}
         onCarryForwardModeChange={updateClientCarryForwardMode}
         onSubmitPhysiologyUpdate={submitClientPhysiologyUpdate}
@@ -2590,8 +2673,7 @@ export default function Home() {
               onOpenClient={openClient}
               onCreate={createClient}
               onStartService={(clientId) => {
-                startNewService(clientId);
-                openClient(clientId);
+                if (startNewService(clientId)) openClient(clientId);
               }}
               onOpenCreated={() => navigate("detail")}
             />
@@ -2612,7 +2694,7 @@ export default function Home() {
               onAddNote={(content) => addWorkspaceInternalNote(activeClient.id, content)}
               onDeleteNote={(noteId) => deleteWorkspaceInternalNote(activeClient.id, noteId)}
               onComplete={() => completeCurrentService(activeClient.id)}
-              onStartService={() => startNewService(activeClient.id)}
+              onStartService={(startedAt) => startNewService(activeClient.id, startedAt)}
               onOpenPhysiology={() => openPhysiology(activeClient.id)}
               onOpenBlend={() => openBlend(activeClient.id)}
               onCreateAdditionalBlend={() => createAdditionalBlend(activeClient.id)}
@@ -2643,7 +2725,7 @@ export default function Home() {
               previousData={activeClientPreviousQuestionnaireSnapshot?.data}
               canConfirm={physiologyBackView !== "historical-service" && activeClient.status === "問卷待確認"}
               historicalReadOnly={physiologyBackView === "historical-service"}
-              submittedAt={physiologyBackView === "historical-service" ? activeAdminHistoryService?.questionnaire.submittedAt : undefined}
+              submittedAt={physiologyBackView === "historical-service" ? activeAdminHistoryService?.questionnaire.submittedAt : activeClientQuestionnaireSnapshot?.submittedAt}
               onBack={() => navigate(physiologyBackView)}
               onAddNote={(content) => addInternalNote(activeClient.id, content)}
               onComplete={() => {
@@ -2930,7 +3012,7 @@ function NewClientPage({
   clients: Client[];
   onBack: () => void;
   onOpenClient: (id: string) => void;
-  onCreate: (client: Client, note?: string, serviceStart?: string) => void;
+  onCreate: (client: Client, note?: string, serviceStart?: string) => boolean;
   onStartService: (clientId: string) => void;
   onOpenCreated: () => void;
 }) {
@@ -3002,7 +3084,7 @@ function NewClientPage({
     };
 
     const inviteLink = `https://demo.example/invite/${id.replace("demo-", "")}`;
-    onCreate(client, form.note, form.serviceStart);
+    if (!onCreate(client, form.note, form.serviceStart)) return;
     setCreatedLink(inviteLink);
     setFormError("");
     setStep("success");
@@ -3241,7 +3323,7 @@ function ClientDetailPage({
   onAddNote: (content: string) => void;
   onDeleteNote: (noteId: string) => void;
   onComplete: () => void;
-  onStartService: () => void;
+  onStartService: (startedAt: string) => boolean;
   onOpenPhysiology: () => void;
   onOpenBlend: () => void;
   onCreateAdditionalBlend: () => void;
@@ -3254,7 +3336,7 @@ function ClientDetailPage({
   const [noteToDelete, setNoteToDelete] = useState<string | null>(null);
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [completeModalOpen, setCompleteModalOpen] = useState(false);
-  const [newServiceModalOpen, setNewServiceModalOpen] = useState(false);
+  const [newServiceStart, setNewServiceStart] = useState<string | null>(null);
   const [deleteDraftModalOpen, setDeleteDraftModalOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -3334,9 +3416,10 @@ function ClientDetailPage({
   }
 
   function confirmNewService() {
-    onStartService();
+    if (!newServiceStart) return;
+    if (!onStartService(newServiceStart)) return;
     setServiceCreated(true);
-    setNewServiceModalOpen(false);
+    setNewServiceStart(null);
   }
 
   function toggleCareRecord(blendId: string) {
@@ -3423,7 +3506,7 @@ function ClientDetailPage({
                       : <><button className="primary-button" onClick={onCreateAdditionalBlend}>＋ 新增調油紀錄</button><button className="outline-button" onClick={() => onOpenPublishedBlend(latestBlend?.id)}>查看芳香照護</button></>
               )}
               {client.status === "已完成" && (
-                <button className="primary-button" onClick={() => setNewServiceModalOpen(true)}>建立新的服務</button>
+                <button className="primary-button" onClick={() => setNewServiceStart(formatTaipeiDate(new Date()))}>建立新的服務</button>
               )}
             </div>
           </div>
@@ -3629,11 +3712,11 @@ function ClientDetailPage({
         </Modal>
       )}
 
-      {newServiceModalOpen && (
-        <Modal title="建立新的服務？" onClose={() => setNewServiceModalOpen(false)}>
+      {newServiceStart && (
+        <Modal title="建立新的服務？" onClose={() => setNewServiceStart(null)}>
           <p className="modal-description">系統會保留所有過去紀錄，並新增一份生理概況表與一次性邀請連結。</p>
-          <div className="new-service-date"><span>服務開始日期</span><strong>2026／08／12</strong></div>
-          <div className="modal-actions"><button className="secondary-button" onClick={() => setNewServiceModalOpen(false)}>取消</button><button className="primary-button" onClick={confirmNewService}>建立服務</button></div>
+          <div className="new-service-date"><span>服務開始日期</span><strong>{newServiceStart}</strong></div>
+          <div className="modal-actions"><button className="secondary-button" onClick={() => setNewServiceStart(null)}>取消</button><button className="primary-button" onClick={confirmNewService}>建立服務</button></div>
         </Modal>
       )}
     </div>
@@ -3926,7 +4009,7 @@ function PhysiologyReviewPage({
         <div>
           <p className="eyebrow">生理概況確認</p>
           <h1>{client.name}的生理概況</h1>
-          <p>{submittedAt ?? "2026／08／14"} 送出</p>
+          {submittedAt && <p>{submittedAt} 送出</p>}
         </div>
       </section>
 
@@ -4505,9 +4588,9 @@ function ClientExperience({
   questionnaireEditingStep,
   physiologyUpdateRequired,
   updateStarted,
+  updateProgress,
   updateDraft,
   carryForwardModes,
-  previousQuestionnaire,
   previousQuestionnaireDate,
   careViewed,
   careTab,
@@ -4530,6 +4613,7 @@ function ClientExperience({
   onQuestionnaireEditingStepChange,
   onQuestionnaireSubmit,
   onStartPhysiologyUpdate,
+  onUpdateProgressChange,
   onUpdateDraftChange,
   onCarryForwardModeChange,
   onSubmitPhysiologyUpdate,
@@ -4568,10 +4652,10 @@ function ClientExperience({
   questionnaireEditingStep: number | null;
   physiologyUpdateRequired: boolean;
   updateStarted: boolean;
+  updateProgress: ReturningQuestionnaireProgress;
   updateDraft: QuestionnaireData;
   carryForwardModes: CarryForwardModes;
-  previousQuestionnaire: QuestionnaireData;
-  previousQuestionnaireDate: string;
+  previousQuestionnaireDate?: string;
   careViewed: boolean;
   careTab: ClientCareTab;
   feedbackForm: ClientFeedbackForm;
@@ -4593,6 +4677,7 @@ function ClientExperience({
   onQuestionnaireEditingStepChange: (step: number | null) => void;
   onQuestionnaireSubmit: () => void;
   onStartPhysiologyUpdate: () => void;
+  onUpdateProgressChange: (progress: ReturningQuestionnaireProgress) => void;
   onUpdateDraftChange: <K extends keyof QuestionnaireData>(key: K, value: QuestionnaireData[K]) => void;
   onCarryForwardModeChange: (section: CarryForwardSection, mode: "unchanged" | "edit") => void;
   onSubmitPhysiologyUpdate: () => void;
@@ -4615,6 +4700,8 @@ function ClientExperience({
   const showLogin = !loggedIn || view === "client-login";
   const currentView = showLogin && !showPrivacy ? "client-login" : view;
   const openPhysiologyUpdate = () => onNavigate("client-update-physiology");
+  const fillingUpdate = currentView === "client-update-physiology" && updateStarted;
+  const editingUpdateProfile = currentView === "client-update-profile";
   const questionnaireAction = !questionnaireSubmitted && client.status === "等待填寫生理概況"
     ? {
         label: physiologyUpdateRequired ? "更新生理概況" : questionnaireStarted ? "繼續填寫" : "填寫生理概況",
@@ -4623,7 +4710,7 @@ function ClientExperience({
     : undefined;
 
   return (
-    <div className={`client-app ${loggedIn ? "client-app-logged-in" : ""}`}>
+    <div className={`client-app ${loggedIn ? "client-app-logged-in" : ""}${fillingUpdate ? " client-app-filling-update" : ""}`}>
       <header className="client-topbar">
         <button className="client-brand" onClick={() => onNavigate(loggedIn ? "client-home" : "client-login")}>
           <span aria-hidden="true">香</span>
@@ -4642,6 +4729,7 @@ function ClientExperience({
             blend={blend}
             questionnaireStarted={questionnaireStarted}
             questionnaireSubmitted={questionnaireSubmitted}
+            questionnaireSubmittedAt={questionnaireSubmittedAt}
             physiologyUpdateRequired={physiologyUpdateRequired}
             careViewed={careViewed}
             feedbackSubmitted={latestFeedbackSubmitted}
@@ -4668,17 +4756,24 @@ function ClientExperience({
             onBackHome={() => onNavigate("client-home")}
           />
         )}
-        {currentView === "client-update-physiology" && loggedIn && (
+        {currentView === "client-update-physiology" && loggedIn && physiologyUpdateRequired && (
           <ClientUpdatePhysiologyPage
             profile={profile}
-            previous={previousQuestionnaire}
+            previous={questionnaire}
             previousDate={previousQuestionnaireDate}
             data={updateDraft}
             started={updateStarted}
+            progress={updateProgress}
             carryForwardModes={carryForwardModes}
             onStart={onStartPhysiologyUpdate}
+            onProgressChange={onUpdateProgressChange}
             onChange={onUpdateDraftChange}
             onCarryForwardModeChange={onCarryForwardModeChange}
+            onEditProfile={() => {
+              onCancelProfileEdit();
+              onNavigate("client-update-profile");
+            }}
+            onPrivacy={() => onNavigate("client-update-privacy")}
             onSubmit={onSubmitPhysiologyUpdate}
             onBackHome={() => onNavigate("client-home")}
           />
@@ -4686,6 +4781,7 @@ function ClientExperience({
         {currentView === "client-privacy" && (
           <ClientPrivacyPage onBack={() => onNavigate(loggedIn && questionnaireStarted ? "client-physiology" : "client-login")} />
         )}
+        {currentView === "client-update-privacy" && <ClientPrivacyPage onBack={openPhysiologyUpdate} />}
         {currentView === "client-care" && loggedIn && (
           pastCareBlend
             ? <ClientPastCarePage client={client} blend={pastCareBlend} onBack={onClosePastCare} />
@@ -4726,7 +4822,7 @@ function ClientExperience({
             onBack={() => onNavigate("client-history")}
           />
         )}
-        {currentView === "client-profile" && loggedIn && (
+        {(currentView === "client-profile" || editingUpdateProfile) && loggedIn && (
           <ClientProfilePage
             profile={profile}
             draft={profileDraft}
@@ -4737,12 +4833,16 @@ function ClientExperience({
             onCancel={onCancelProfileEdit}
             onSave={onSaveProfile}
             onLogout={onLogout}
+            onBackToQuestionnaire={editingUpdateProfile ? () => {
+              onCancelProfileEdit();
+              openPhysiologyUpdate();
+            } : undefined}
           />
         )}
       </main>
 
-      {loggedIn && currentView !== "client-login" && (
-        <ClientBottomNav view={currentView} onNavigate={onNavigate} onOpenCare={() => onOpenCare("care-book")} />
+      {loggedIn && currentView !== "client-login" && !fillingUpdate && (
+        <ClientBottomNav view={editingUpdateProfile ? "client-profile" : currentView} onNavigate={onNavigate} onOpenCare={() => onOpenCare("care-book")} />
       )}
     </div>
   );
@@ -4795,6 +4895,7 @@ function ClientHomePage({
   blend,
   questionnaireStarted,
   questionnaireSubmitted,
+  questionnaireSubmittedAt,
   physiologyUpdateRequired,
   careViewed,
   feedbackSubmitted,
@@ -4808,6 +4909,7 @@ function ClientHomePage({
   blend?: PublishedBlend;
   questionnaireStarted: boolean;
   questionnaireSubmitted: boolean;
+  questionnaireSubmittedAt?: string;
   physiologyUpdateRequired: boolean;
   careViewed: boolean;
   feedbackSubmitted: boolean;
@@ -4882,7 +4984,7 @@ function ClientHomePage({
         <div className="client-section-title"><div><p>最近紀錄</p><h2>本次服務</h2></div></div>
         <div className="client-recent-list">
           {questionnaireSubmitted
-            ? <div><span>✓</span><p><strong>生理概況已送出</strong><small>2026／08／14</small></p></div>
+            ? <div><span>✓</span><p><strong>生理概況已送出</strong>{questionnaireSubmittedAt && <small>{questionnaireSubmittedAt}</small>}</p></div>
             : <div><span>○</span><p><strong>{physiologyUpdateRequired ? "等待更新生理概況" : "等待填寫生理概況"}</strong><small>本次服務</small></p></div>}
           {blend && <div><span>✓</span><p><strong>芳香照護已發布</strong><small>{blend.publishedAt}</small></p></div>}
           {feedbackSubmitted && <div><span>✓</span><p><strong>使用回饋已送出</strong><small>剛剛</small></p></div>}
@@ -5028,11 +5130,7 @@ function ClientQuestionnairePage({
 
   return (
     <div className="client-page questionnaire-page">
-      <header className="questionnaire-heading">
-        <p>{editingStep !== null ? "正在修改第" : "第"} {step + 1}／8 部分</p>
-        <h1>{CLIENT_QUESTION_SECTIONS[step]}</h1>
-        <div className="question-progress" role="progressbar" aria-label="問卷進度" aria-valuemin={0} aria-valuemax={CLIENT_QUESTION_SECTIONS.length} aria-valuenow={step + 1}>{CLIENT_QUESTION_SECTIONS.map((section, index) => <span className={index <= step ? "filled" : ""} key={section} />)}</div>
-      </header>
+      <QuestionnaireStepHeading sections={CLIENT_QUESTION_SECTIONS} step={step} editing={editingStep !== null} />
 
       <section className="questionnaire-surface">
         {step === 0 && (
@@ -5083,18 +5181,7 @@ function ClientQuestionnairePage({
               <ChoiceRows multiple values={data.sleepIssues} options={["入睡需要較長時間", "夜間容易醒來", "太早醒來", "起床後仍覺得疲累", "其他"]} onToggle={(value) => toggleList("sleepIssues", value)} />
               {data.sleepIssues.includes("其他") && <ClientInput label="其他睡眠情況" value={data.sleepOther} onChange={(value) => onChange("sleepOther", value)} />}
             </QuestionBlock>
-            <QuestionBlock title="目前的壓力程度" descriptionId="first-questionnaire-stress-scale">
-              <div className="first-questionnaire-stress-grid">
-                {Array.from({ length: 10 }, (_, index) => index + 1).map((value) => (
-                  <label key={value}>
-                    <input className="sr-only" type="radio" name="first-questionnaire-stress" value={value} checked={data.stress === value} onChange={() => onChange("stress", value)} />
-                    <span>{value}</span>
-                  </label>
-                ))}
-              </div>
-              <div className="first-questionnaire-stress-scale" id="first-questionnaire-stress-scale"><span>1 — 壓力很低</span><span>10 — 壓力很高</span></div>
-              {data.stress === 0 && <p className="first-questionnaire-guidance">原填寫值：0／10</p>}
-            </QuestionBlock>
+            <QuestionnaireStressField id="first-questionnaire-stress" stress={data.stress} onChange={(value) => onChange("stress", value)} />
             <ClientTextarea label="近期情緒或壓力補充（選填）" value={data.emotionNote} onChange={(value) => onChange("emotionNote", value)} />
           </>
         )}
@@ -5126,14 +5213,7 @@ function ClientQuestionnairePage({
         )}
 
         {step === 7 && (
-          <>
-            <div className="consent-choice-list">
-              <label><input type="checkbox" checked={data.consentAccuracy} onChange={(event) => onChange("consentAccuracy", event.target.checked)} /><span><strong>我確認以上資料依目前所知如實填寫</strong><small>若資料有變動，會主動告知芳療師。</small></span></label>
-              <label><input type="checkbox" checked={data.consentCare} onChange={(event) => onChange("consentCare", event.target.checked)} /><span><strong>我了解芳香照護不取代醫療診斷或治療</strong><small>如有醫療需求，應諮詢合格醫療專業人員。</small></span></label>
-              <label><input type="checkbox" checked={data.consentPrivacy} onChange={(event) => onChange("consentPrivacy", event.target.checked)} /><span><strong>我同意依本次服務目的蒐集與使用資料</strong><small>完整內容可從下方閱讀。</small></span></label>
-            </div>
-            <button className="privacy-link-card" onClick={onPrivacy}><span aria-hidden="true">▤</span><span><strong>個人資料蒐集與使用說明</strong></span><Chevron /></button>
-          </>
+          <QuestionnaireConsentFields data={data} onChange={onChange} onPrivacy={onPrivacy} />
         )}
       </section>
 
@@ -5148,6 +5228,61 @@ function ClientQuestionnairePage({
         </footer>
       )}
     </div>
+  );
+}
+
+function QuestionnaireStepHeading({ sections, step, editing, title }: { sections: readonly string[]; step: number; editing: boolean; title?: string }) {
+  return (
+    <header className="questionnaire-heading">
+      {title && <h1 className="questionnaire-context-title">{title}</h1>}
+      <p>{editing ? "正在修改第" : "第"} {step + 1}／{sections.length} 部分</p>
+      {title ? <h2>{sections[step]}</h2> : <h1>{sections[step]}</h1>}
+      <div className="question-progress" role="progressbar" aria-label="問卷進度" aria-valuemin={0} aria-valuemax={sections.length} aria-valuenow={step + 1}>
+        {sections.map((section, index) => <span className={index <= step ? "filled" : ""} key={section} />)}
+      </div>
+    </header>
+  );
+}
+
+function QuestionnaireStressField({ id, stress, onChange, invalid = false }: {
+  id: string;
+  stress: QuestionnaireData["stress"];
+  onChange: (value: number) => void;
+  invalid?: boolean;
+}) {
+  const scaleId = `${id}-scale`;
+  const errorId = `${id}-error`;
+  return (
+    <QuestionBlock title="目前的壓力程度" id={id} descriptionId={invalid ? `${scaleId} ${errorId}` : scaleId} invalid={invalid}>
+      <div className="first-questionnaire-stress-grid">
+        {Array.from({ length: 10 }, (_, index) => index + 1).map((value) => (
+          <label key={value}>
+            <input className="sr-only" type="radio" name={id} value={value} checked={stress === value} onChange={() => onChange(value)} />
+            <span>{value}</span>
+          </label>
+        ))}
+      </div>
+      <div className="first-questionnaire-stress-scale" id={scaleId}><span>1 — 壓力很低</span><span>10 — 壓力很高</span></div>
+      {stress === 0 && <p className="first-questionnaire-guidance">原填寫值：0／10</p>}
+      {invalid && <p className="form-error first-questionnaire-error" id={errorId} role="alert">請選擇本次壓力程度。</p>}
+    </QuestionBlock>
+  );
+}
+
+function QuestionnaireConsentFields({ data, onChange, onPrivacy }: {
+  data: QuestionnaireData;
+  onChange: <K extends keyof QuestionnaireData>(key: K, value: QuestionnaireData[K]) => void;
+  onPrivacy: () => void;
+}) {
+  return (
+    <>
+      <div className="consent-choice-list">
+        <label><input type="checkbox" checked={data.consentAccuracy} onChange={(event) => onChange("consentAccuracy", event.target.checked)} /><span><strong>我確認以上資料依目前所知如實填寫</strong><small>若資料有變動，會主動告知芳療師。</small></span></label>
+        <label><input type="checkbox" checked={data.consentCare} onChange={(event) => onChange("consentCare", event.target.checked)} /><span><strong>我了解芳香照護不取代醫療診斷或治療</strong><small>如有醫療需求，應諮詢合格醫療專業人員。</small></span></label>
+        <label><input type="checkbox" checked={data.consentPrivacy} onChange={(event) => onChange("consentPrivacy", event.target.checked)} /><span><strong>我同意依本次服務目的蒐集與使用資料</strong><small>完整內容可從下方閱讀。</small></span></label>
+      </div>
+      <button className="privacy-link-card" onClick={onPrivacy}><span aria-hidden="true">▤</span><span><strong>個人資料蒐集與使用說明</strong></span><Chevron /></button>
+    </>
   );
 }
 
@@ -5178,190 +5313,281 @@ function ClientUpdatePhysiologyPage({
   previousDate,
   data,
   started,
+  progress,
   carryForwardModes,
   onStart,
+  onProgressChange,
   onChange,
   onCarryForwardModeChange,
+  onEditProfile,
+  onPrivacy,
   onSubmit,
   onBackHome,
 }: {
   profile: ClientProfile;
   previous: QuestionnaireData;
-  previousDate: string;
+  previousDate?: string;
   data: QuestionnaireData;
   started: boolean;
+  progress: ReturningQuestionnaireProgress;
   carryForwardModes: CarryForwardModes;
   onStart: () => void;
+  onProgressChange: (progress: ReturningQuestionnaireProgress) => void;
   onChange: <K extends keyof QuestionnaireData>(key: K, value: QuestionnaireData[K]) => void;
   onCarryForwardModeChange: (section: CarryForwardSection, mode: "unchanged" | "edit") => void;
+  onEditProfile: () => void;
+  onPrivacy: () => void;
   onSubmit: () => void;
   onBackHome: () => void;
 }) {
+  const { step, reviewing, editing } = progress;
+  const [issue, setIssue] = useState<ReturningQuestionnaireIssue>();
+  const [repairingCarry, setRepairingCarry] = useState(false);
+  const [allergy, ...medicalQuestions] = FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS;
+  const answers = resolveReturningQuestionnaire(data, previous, carryForwardModes);
+  const consentComplete = hasQuestionnaireConsent(data);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [started, step, reviewing]);
+
+  useEffect(() => {
+    if (!issue || issue.step !== step || reviewing) return;
+    const field = document.getElementById(issue.field);
+    const control = field?.querySelector<HTMLElement>("[aria-invalid='true']") ?? field?.querySelector("input");
+    control?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: "center" });
+  }, [issue, reviewing, step]);
+
   function toggleList<K extends "lifestyle" | "skin" | "sleepIssues" | "physiology" | "careNeeds">(key: K, value: string) {
     const current = data[key];
     onChange(key, (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]) as QuestionnaireData[K]);
   }
 
-  const consentComplete = data.consentAccuracy && data.consentCare && data.consentPrivacy;
-  const requiredComplete = Boolean(
-    data.sleep &&
-    data.emotionNote.trim() &&
-    data.careNeeds.length &&
-    data.scentPreference.trim() &&
-    data.avoidScents.trim() &&
-    consentComplete,
-  );
+  function moveTo(nextStep: number, nextReviewing = false, nextEditing = false) {
+    setIssue(undefined);
+    setRepairingCarry(false);
+    onProgressChange({ step: nextStep, reviewing: nextReviewing, editing: nextEditing });
+  }
+
+  function validate(targetStep?: number) {
+    const nextIssue = returningQuestionnaireIssue(answers, targetStep);
+    if (!nextIssue) return true;
+
+    const section = nextIssue.step === 2 ? "skinAllergy" : nextIssue.step === 4 ? "medical" : undefined;
+    const needsCarryRepair = section !== undefined && carryForwardModes[section] === "unchanged";
+    if (needsCarryRepair) onCarryForwardModeChange(section, "edit");
+    setRepairingCarry(needsCarryRepair);
+    setIssue(nextIssue);
+    onProgressChange({ step: nextIssue.step, reviewing: false, editing: reviewing || editing });
+    return false;
+  }
+
+  function goNext() {
+    const goingToReview = editing || step === LAST_RETURNING_STEP;
+    if (!validate(goingToReview ? undefined : step)) return;
+    moveTo(goingToReview ? step : step + 1, goingToReview);
+  }
+
+  function healthSummary(question: FirstQuestionnaireRequiredQuestion) {
+    const detail = hasFirstQuestionnaireDetail(question, previous) ? previous[question.detail].trim() : "";
+    return { label: question.summaryLabel, value: [previous[question.key], detail].filter(Boolean).join("・") };
+  }
 
   if (!started) {
     return (
       <div className="client-page client-update-start-page">
         <button className="client-back-button" onClick={onBackHome}>← 返回首頁</button>
         <header className="client-page-heading">
-          <p className="client-kicker">CLI-08・再次服務</p>
           <h1>更新生理概況</h1>
-          <p>我們已帶入你上次填寫的資料。<br />請確認目前是否有變化。</p>
+          <p>{previousDate ? "已帶入上次填寫的資料，請依照目前的身體狀況確認或修改。" : "請依照目前的身體狀況填寫。"}</p>
         </header>
-        <section className="client-update-start-card">
-          <span aria-hidden="true">▤</span>
-          <div><small>上次填寫</small><strong>{previousDate}</strong><p>基本與聯絡資料會以「我的資料」目前內容為準；送出後會建立新的版本。</p></div>
-        </section>
+        {previousDate && (
+          <section className="client-update-start-card">
+            <span aria-hidden="true">▤</span>
+            <div><small>上次填寫</small><strong>{previousDate}</strong></div>
+          </section>
+        )}
         <button className="client-primary-button client-update-start-button" onClick={onStart}>開始確認</button>
       </div>
     );
   }
 
+  const finalAnswers = withLatestQuestionnaireProfile(answers, profile);
+  if (reviewing) {
+    return (
+      <QuestionnaireReview
+        data={prepareFirstQuestionnaireSubmission(finalAnswers)}
+        returning
+        onEdit={(targetStep) => moveTo(targetStep, false, true)}
+        onBack={() => moveTo(LAST_RETURNING_STEP)}
+        onSubmit={() => { if (validate()) onSubmit(); }}
+      />
+    );
+  }
+
+  const showHealthErrors = issue?.step === step;
+  const refillIssue = step === 5 && showHealthErrors ? returningQuestionnaireIssue(answers, 5)?.field : undefined;
+
   return (
-    <div className="client-page client-update-page">
-      <button className="client-back-button" onClick={onBackHome}>← 返回首頁</button>
-      <header className="client-page-heading">
-        <p className="client-kicker">CLI-08・更新生理概況</p>
-        <h1>確認目前資料</h1>
-        <p>可沿用沒有變化的內容；睡眠、壓力、情緒與本次需求仍需重新填寫。</p>
-      </header>
+    <div className="client-page questionnaire-page client-update-page">
+      <QuestionnaireStepHeading sections={RETURNING_QUESTION_SECTIONS} step={step} editing={editing} title="更新生理概況" />
 
-      <section className="update-current-profile">
-        <header><div><span>01</span><h2>基本與聯絡資料</h2></div><small>使用目前資料</small></header>
-        <dl>
-          <div><dt>姓名</dt><dd>{profile.name}</dd></div>
-          <div><dt>性別／年齡</dt><dd>{profile.gender}・{profile.age}</dd></div>
-          <div><dt>職業</dt><dd>{profile.occupation}</dd></div>
-          <div><dt>電話</dt><dd>{profile.phone}</dd></div>
-          <div><dt>Email</dt><dd>{profile.email}</dd></div>
-          <div><dt>LINE ID</dt><dd>{profile.lineId || "未填寫"}</dd></div>
-        </dl>
+      <section className="questionnaire-surface">
+        {step === 0 && (
+          <div className="update-current-profile">
+            <div className="update-profile-actions">
+              <button className="compact-outline-button" onClick={onEditProfile}>修改我的資料</button>
+            </div>
+            <QuestionnaireDetails details={questionnaireProfileDetails(finalAnswers)} />
+          </div>
+        )}
+
+        {step === 1 && (
+          <CarryForwardConfirmation
+            section="lifestyle"
+            mode={carryForwardModes.lifestyle}
+            summary={[{ label: "飲食方式", value: previous.diet }, { label: "生活習慣", value: previous.lifestyle.join("、") }]}
+            onModeChange={onCarryForwardModeChange}
+          >
+            <QuestionBlock title="平常的飲食方式"><ChoiceRows name="update-diet" value={data.diet} options={["一般飲食", "蛋奶素", "全素", "海鮮素"]} onChange={(value) => onChange("diet", value)} /></QuestionBlock>
+            <QuestionBlock title="符合你的生活習慣（可複選）"><ChoiceRows multiple values={data.lifestyle} options={["每天喝咖啡", "有飲酒習慣", "有吸菸習慣", "每週運動 1–2 次", "每週運動 3 次以上", "作息時間不固定"]} onToggle={(value) => toggleList("lifestyle", value)} /></QuestionBlock>
+          </CarryForwardConfirmation>
+        )}
+
+        {step === 2 && (
+          <CarryForwardConfirmation
+            section="skinAllergy"
+            mode={carryForwardModes.skinAllergy}
+            summary={[{ label: "肌膚狀況", value: previous.skin.join("、") }, healthSummary(allergy)]}
+            onModeChange={onCarryForwardModeChange}
+            repairing={repairingCarry}
+          >
+            <QuestionBlock title="目前的肌膚狀況（可複選）"><ChoiceRows multiple values={data.skin} options={["一般膚質", "偏乾", "偏油", "容易敏感", "有傷口或發炎部位"]} onToggle={(value) => toggleList("skin", value)} /></QuestionBlock>
+            <FirstQuestionnaireRequiredField question={allergy} data={data} showErrors={showHealthErrors} onChange={onChange} />
+          </CarryForwardConfirmation>
+        )}
+
+        {step === 3 && (
+          <CarryForwardConfirmation
+            section="physiology"
+            mode={carryForwardModes.physiology}
+            summary={[
+              { label: "近期狀況", value: previous.physiology.join("、") },
+              ...(previous.physiology.includes("其他") ? [{ label: "其他補充", value: previous.physiologyOther }] : []),
+            ]}
+            onModeChange={onCarryForwardModeChange}
+          >
+            <QuestionBlock title="目前或近期的狀況（可複選）">
+              <ChoiceRows multiple values={data.physiology} options={["肩頸容易緊繃", "容易頭痛", "消化狀況不穩定", "懷孕或哺乳中", "近期正在生理期", "有慢性疾病追蹤", "其他"]} onToggle={(value) => toggleList("physiology", value)} />
+              {data.physiology.includes("其他") && <ClientTextarea label="其他生理狀況或提醒" value={data.physiologyOther} onChange={(value) => onChange("physiologyOther", value)} />}
+            </QuestionBlock>
+          </CarryForwardConfirmation>
+        )}
+
+        {step === 4 && (
+          <CarryForwardConfirmation
+            section="medical"
+            mode={carryForwardModes.medical}
+            summary={medicalQuestions.map(healthSummary)}
+            onModeChange={onCarryForwardModeChange}
+            repairing={repairingCarry}
+          >
+            <p className="first-questionnaire-guidance">請提供與本次照護相關的資訊。若不清楚詳細名稱，可用自己的話描述，芳療師會親自確認。</p>
+            {medicalQuestions.map((question) => <FirstQuestionnaireRequiredField key={question.key} question={question} data={data} showErrors={showHealthErrors} onChange={onChange} />)}
+          </CarryForwardConfirmation>
+        )}
+
+        {step === 5 && (
+          <>
+            <QuestionBlock title="最近的睡眠狀況" id="update-sleep" invalid={refillIssue === "update-sleep"} descriptionId={refillIssue === "update-sleep" ? "update-sleep-error" : undefined}>
+              <ChoiceRows name="update-sleep" value={data.sleep} options={["大致睡得不錯", "偶爾睡不好", "經常睡不好"]} onChange={(value) => onChange("sleep", value)} required />
+              {refillIssue === "update-sleep" && <p className="form-error first-questionnaire-error" id="update-sleep-error" role="alert">請選擇一個答案。</p>}
+            </QuestionBlock>
+            <QuestionBlock title="較常遇到的睡眠情況（可複選）"><ChoiceRows multiple values={data.sleepIssues} options={["入睡需要較長時間", "夜間容易醒來", "太早醒來", "起床後仍覺得疲累", "其他"]} onToggle={(value) => toggleList("sleepIssues", value)} />{data.sleepIssues.includes("其他") && <ClientInput label="其他睡眠情況" value={data.sleepOther} onChange={(value) => onChange("sleepOther", value)} />}</QuestionBlock>
+            <QuestionnaireStressField id="update-questionnaire-stress" stress={data.stress} onChange={(value) => onChange("stress", value)} invalid={refillIssue === "update-questionnaire-stress"} />
+            <ClientTextarea label="近期情緒或壓力補充（選填）" value={data.emotionNote} onChange={(value) => onChange("emotionNote", value)} />
+            <QuestionBlock title="本次芳香照護需求（可複選）" id="update-care-needs" invalid={refillIssue === "update-care-needs"} descriptionId={refillIssue === "update-care-needs" ? "update-care-needs-error" : undefined}>
+              <ChoiceRows multiple values={data.careNeeds} options={["睡前放鬆", "舒緩工作後的緊繃感", "白天提振精神", "建立日常休息儀式", "其他"]} onToggle={(value) => toggleList("careNeeds", value)} />
+              {data.careNeeds.includes("其他") && <ClientInput label="其他照護需求" value={data.careNeedsOther} onChange={(value) => onChange("careNeedsOther", value)} />}
+              {refillIssue === "update-care-needs" && <p className="form-error first-questionnaire-error" id="update-care-needs-error" role="alert">請至少選擇一項。</p>}
+            </QuestionBlock>
+            <div id="update-scent-preference"><ClientInput label="喜歡的香氣或感覺" value={data.scentPreference} onChange={(value) => onChange("scentPreference", value)} required error={refillIssue === "update-scent-preference" ? "請填寫內容。" : undefined} /></div>
+            <div id="update-avoid-scents"><ClientInput label="想避免的氣味" value={data.avoidScents} onChange={(value) => onChange("avoidScents", value)} hint="若沒有，請填寫「沒有」。" required error={refillIssue === "update-avoid-scents" ? "請填寫內容。" : undefined} /></div>
+            <ClientTextarea label="其他想讓芳療師知道的內容（選填）" value={data.additionalNote} onChange={(value) => onChange("additionalNote", value)} />
+          </>
+        )}
+
+        {step === LAST_RETURNING_STEP && (
+          <div id="update-consent">
+            <QuestionnaireConsentFields data={data} onChange={onChange} onPrivacy={onPrivacy} />
+          </div>
+        )}
       </section>
 
-      <div className="update-carry-list">
-        <CarryForwardConfirmation
-          number="02"
-          title="飲食與生活習慣"
-          mode={carryForwardModes.lifestyle}
-          summary={[{ label: "飲食方式", value: previous.diet }, { label: "生活習慣", value: previous.lifestyle.join("、") || "未填寫" }]}
-          onModeChange={(mode) => onCarryForwardModeChange("lifestyle", mode)}
-        >
-          <QuestionBlock title="平常的飲食方式"><ChoiceRows name="update-diet" value={data.diet} options={["一般飲食", "蛋奶素", "全素", "海鮮素"]} onChange={(value) => onChange("diet", value)} /></QuestionBlock>
-          <QuestionBlock title="符合你的生活習慣（可複選）"><ChoiceRows multiple values={data.lifestyle} options={["每天喝咖啡", "有飲酒習慣", "有吸菸習慣", "每週運動 1–2 次", "每週運動 3 次以上", "作息時間不固定"]} onToggle={(value) => toggleList("lifestyle", value)} /></QuestionBlock>
-        </CarryForwardConfirmation>
-
-        <CarryForwardConfirmation
-          number="03"
-          title="肌膚與過敏"
-          mode={carryForwardModes.skinAllergy}
-          summary={[{ label: "肌膚狀況", value: previous.skin.join("、") || "未填寫" }, { label: "過敏狀況", value: [previous.allergy, previous.allergyDetail].filter(Boolean).join("・") }]}
-          onModeChange={(mode) => onCarryForwardModeChange("skinAllergy", mode)}
-        >
-          <QuestionBlock title="目前的肌膚狀況（可複選）"><ChoiceRows multiple values={data.skin} options={["一般膚質", "偏乾", "偏油", "容易敏感", "有傷口或發炎部位"]} onToggle={(value) => toggleList("skin", value)} /></QuestionBlock>
-          <QuestionBlock title="是否有已知過敏或曾因產品感到不舒服？">
-            <ChoiceRows name="update-allergy" value={data.allergy} options={["沒有已知過敏", "有，請補充", "其他"]} onChange={(value) => onChange("allergy", value)} />
-            {(data.allergy === "有，請補充" || data.allergy === "其他") && <ClientTextarea label="請描述過敏物、產品與當時情況" value={data.allergyDetail} onChange={(value) => onChange("allergyDetail", value)} />}
-          </QuestionBlock>
-        </CarryForwardConfirmation>
-
-        <CarryForwardConfirmation
-          number="04"
-          title="生理狀況"
-          mode={carryForwardModes.physiology}
-          summary={[{ label: "上次紀錄", value: previous.physiology.join("、") || "未填寫" }, { label: "其他補充", value: previous.physiologyOther || "未填寫" }]}
-          onModeChange={(mode) => onCarryForwardModeChange("physiology", mode)}
-        >
-          <QuestionBlock title="目前或近期的狀況（可複選）">
-            <ChoiceRows multiple values={data.physiology} options={["肩頸容易緊繃", "容易頭痛", "消化狀況不穩定", "懷孕或哺乳中", "近期正在生理期", "有慢性疾病追蹤", "其他"]} onToggle={(value) => toggleList("physiology", value)} />
-            {data.physiology.includes("其他") && <ClientTextarea label="其他生理狀況或提醒" value={data.physiologyOther} onChange={(value) => onChange("physiologyOther", value)} />}
-          </QuestionBlock>
-        </CarryForwardConfirmation>
-
-        <CarryForwardConfirmation
-          number="05"
-          title="用藥／治療／手術"
-          mode={carryForwardModes.medical}
-          summary={[
-            { label: "固定用藥", value: [previous.medication, previous.medicationDetail].filter(Boolean).join("・") },
-            { label: "治療／追蹤", value: [previous.treatment, previous.treatmentDetail].filter(Boolean).join("・") },
-            { label: "手術紀錄", value: [previous.surgery, previous.surgeryDetail].filter(Boolean).join("・") },
-          ]}
-          onModeChange={(mode) => onCarryForwardModeChange("medical", mode)}
-        >
-          <QuestionBlock title="目前是否有固定用藥？"><ChoiceRows name="update-medication" value={data.medication} options={["沒有", "有", "其他"]} onChange={(value) => onChange("medication", value)} />{data.medication !== "沒有" && <ClientTextarea label="藥物名稱、使用頻率或其他補充" value={data.medicationDetail} onChange={(value) => onChange("medicationDetail", value)} />}</QuestionBlock>
-          <QuestionBlock title="目前是否正在接受治療或定期追蹤？"><ChoiceRows name="update-treatment" value={data.treatment} options={["沒有", "有", "其他"]} onChange={(value) => onChange("treatment", value)} />{data.treatment !== "沒有" && <ClientTextarea label="治療、追蹤項目與頻率" value={data.treatmentDetail} onChange={(value) => onChange("treatmentDetail", value)} />}</QuestionBlock>
-          <QuestionBlock title="是否有手術紀錄？"><ChoiceRows name="update-surgery" value={data.surgery} options={["沒有", "有", "其他"]} onChange={(value) => onChange("surgery", value)} />{data.surgery !== "沒有" && <ClientTextarea label="手術時間、部位與目前狀況" value={data.surgeryDetail} onChange={(value) => onChange("surgeryDetail", value)} />}</QuestionBlock>
-        </CarryForwardConfirmation>
-      </div>
-
-      <section className="update-refill-section">
-        <header><span>06</span><div><h2>本次重新填寫</h2><p>以下內容每次服務都需要重新確認。</p></div></header>
-        <QuestionBlock title="最近的睡眠狀況"><ChoiceRows name="update-sleep" value={data.sleep} options={["大致睡得不錯", "偶爾睡不好", "經常睡不好"]} onChange={(value) => onChange("sleep", value)} /></QuestionBlock>
-        <QuestionBlock title="較常遇到的睡眠情況（可複選）"><ChoiceRows multiple values={data.sleepIssues} options={["入睡需要較長時間", "夜間容易醒來", "太早醒來", "起床後仍覺得疲累", "其他"]} onToggle={(value) => toggleList("sleepIssues", value)} />{data.sleepIssues.includes("其他") && <ClientInput label="其他睡眠情況" value={data.sleepOther} onChange={(value) => onChange("sleepOther", value)} />}</QuestionBlock>
-        <QuestionBlock title="目前的壓力程度" description="0 代表很低，10 代表很高。"><label className="stress-wheel-wrap"><span className="sr-only">壓力程度</span><select className="stress-wheel" size={5} value={data.stress ?? undefined} onChange={(event) => onChange("stress", Number(event.target.value))}>{Array.from({ length: 11 }, (_, value) => <option value={value} key={value}>{value}{value === 0 ? "　很低" : value === 10 ? "　很高" : ""}</option>)}</select><strong>目前選擇：{data.stress}</strong></label></QuestionBlock>
-        <ClientTextarea label="近期情緒或壓力補充" value={data.emotionNote} onChange={(value) => onChange("emotionNote", value)} />
-        <QuestionBlock title="本次芳香照護需求（可複選）"><ChoiceRows multiple values={data.careNeeds} options={["睡前放鬆", "舒緩工作後的緊繃感", "白天提振精神", "建立日常休息儀式", "其他"]} onToggle={(value) => toggleList("careNeeds", value)} />{data.careNeeds.includes("其他") && <ClientInput label="其他照護需求" value={data.careNeedsOther} onChange={(value) => onChange("careNeedsOther", value)} />}</QuestionBlock>
-        <ClientInput label="喜歡的香氣或感覺" value={data.scentPreference} onChange={(value) => onChange("scentPreference", value)} />
-        <ClientInput label="想避免的氣味" value={data.avoidScents} onChange={(value) => onChange("avoidScents", value)} hint="若沒有，請填寫「沒有」。" />
-        <ClientTextarea label="其他想讓芳療師知道的內容（選填）" value={data.additionalNote} onChange={(value) => onChange("additionalNote", value)} />
-      </section>
-
-      <section className="update-consent-section">
-        <header><span>07</span><div><h2>本次使用同意</h2><p>本次服務需重新確認。</p></div></header>
-        <div className="consent-choice-list">
-          <label><input type="checkbox" checked={data.consentAccuracy} onChange={(event) => onChange("consentAccuracy", event.target.checked)} /><span><strong>我確認以上資料依目前所知如實填寫</strong><small>若資料有變動，會主動告知芳療師。</small></span></label>
-          <label><input type="checkbox" checked={data.consentCare} onChange={(event) => onChange("consentCare", event.target.checked)} /><span><strong>我了解芳香照護不取代醫療診斷或治療</strong><small>如有醫療需求，應諮詢合格醫療專業人員。</small></span></label>
-          <label><input type="checkbox" checked={data.consentPrivacy} onChange={(event) => onChange("consentPrivacy", event.target.checked)} /><span><strong>我同意依本次服務目的蒐集與使用資料</strong><small>送出後會保存為本次服務的新版本。</small></span></label>
-        </div>
-      </section>
-
-      <div className="submit-boundary-note"><strong>舊資料不會被修改</strong><p>送出後會建立全新的生理概況版本，上一次送出的內容仍會完整保留。</p></div>
-      <footer className="questionnaire-actions"><button className="client-secondary-button" onClick={onBackHome}>返回首頁</button><button className="client-primary-button" disabled={!requiredComplete} onClick={onSubmit}>確認送出</button></footer>
+      <footer className={`questionnaire-actions${editing ? " questionnaire-edit-actions" : ""}`}>
+        {!editing && <button className="client-secondary-button" onClick={step === 0 ? onBackHome : () => moveTo(step - 1)}>{step === 0 ? "返回首頁" : "上一步"}</button>}
+        <button className="client-primary-button" onClick={goNext} disabled={step === LAST_RETURNING_STEP && !consentComplete}>
+          {editing ? "確認修改" : step === LAST_RETURNING_STEP ? "送出前確認" : "下一步"}
+        </button>
+      </footer>
     </div>
   );
 }
 
 function CarryForwardConfirmation({
-  number,
-  title,
+  section,
   mode,
   summary,
   onModeChange,
+  repairing,
   children,
 }: {
-  number: string;
-  title: string;
+  section: CarryForwardSection;
   mode: "unchanged" | "edit";
   summary: Array<{ label: string; value: string }>;
-  onModeChange: (mode: "unchanged" | "edit") => void;
+  onModeChange: (section: CarryForwardSection, mode: "unchanged" | "edit") => void;
+  repairing?: boolean;
   children: ReactNode;
 }) {
   const choice = mode === "unchanged" ? "沒有變化" : "需要更新";
   return (
-    <section className="update-carry-section">
-      <header><span>{number}</span><h2>{title}</h2></header>
-      <p className="update-previous-label">上次填寫摘要</p>
-      <dl>{summary.map((item) => <div key={item.label}><dt>{item.label}</dt><dd>{item.value || "未填寫"}</dd></div>)}</dl>
-      <div className="update-change-choice"><ChoiceRows name={`carry-${number}`} value={choice} options={["沒有變化", "需要更新"]} onChange={(value) => onModeChange(value === "沒有變化" ? "unchanged" : "edit")} /></div>
-      {mode === "edit" && <div className="update-edit-fields">{children}</div>}
-    </section>
+    <div className="update-carry-section">
+      <h3 className="update-previous-label">上次填寫摘要</h3>
+      <QuestionnaireDetails details={summary} />
+      <div className="update-change-choice"><ChoiceRows name={`carry-${section}`} value={choice} options={["沒有變化", "需要更新"]} onChange={(value) => onModeChange(section, value === "沒有變化" ? "unchanged" : "edit")} /></div>
+      {mode === "edit" && (
+        <div className="update-edit-fields">
+          {repairing && <p className="first-questionnaire-guidance" role="status">上次的答案有缺漏，請在下方確認並補充。</p>}
+          {children}
+        </div>
+      )}
+    </div>
   );
 }
 
-function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: QuestionnaireData; onEdit: (step: number) => void; onBack: () => void; onSubmit: () => void }) {
+function questionnaireProfileDetails(data: QuestionnaireData) {
+  return [
+    { label: "姓名", value: data.name },
+    { label: "性別", value: data.gender },
+    ...(data.gender === "其他" ? [{ label: "請填寫性別", value: data.genderOther }] : []),
+    { label: "年齡", value: data.age ? `${data.age} 歲` : "" },
+    { label: "職業", value: data.occupation },
+    { label: "電話", value: data.phone },
+    { label: "Email", value: data.email },
+    { label: FIRST_QUESTIONNAIRE_LINE_ID_LABEL, value: data.lineId },
+  ];
+}
+
+function QuestionnaireDetails({ details }: { details: Array<{ label: string; value: string }> }) {
+  return (
+    <dl className="questionnaire-review-details">
+      {details.map((detail) => <div key={detail.label}><dt>{detail.label}</dt><dd>{detail.value.trim() || "未填寫"}</dd></div>)}
+    </dl>
+  );
+}
+
+function QuestionnaireReview({ data, onEdit, onBack, onSubmit, returning = false }: { data: QuestionnaireData; onEdit: (step: number) => void; onBack: () => void; onSubmit: () => void; returning?: boolean }) {
   const display = (value: string) => value.trim() || "未填寫";
   const displayList = (values: string[]) => values.length ? values.join("、") : "未勾選";
   const healthDetails = (step: number) => FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS.filter((question) => question.step === step).flatMap((question) => [
@@ -5371,16 +5597,7 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
   const summaries = [
     {
       title: "基本資料",
-      details: [
-        { label: "姓名", value: display(data.name) },
-        { label: "性別", value: display(data.gender) },
-        ...(data.gender === "其他" ? [{ label: "請填寫性別", value: display(data.genderOther) }] : []),
-        { label: "年齡", value: data.age ? `${data.age} 歲` : "未填寫" },
-        { label: "職業", value: display(data.occupation) },
-        { label: "電話", value: display(data.phone) },
-        { label: "Email", value: display(data.email) },
-        { label: FIRST_QUESTIONNAIRE_LINE_ID_LABEL, value: display(data.lineId) },
-      ],
+      details: questionnaireProfileDetails(data),
     },
     {
       title: "飲食與生活習慣",
@@ -5436,22 +5653,24 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
       ],
     },
   ];
+  const orderedSummaries = returning ? [
+    summaries[0], summaries[1], summaries[2], summaries[4], summaries[5],
+    { details: [...summaries[3].details, ...summaries[6].details] },
+    summaries[7],
+  ].map((item, index) => ({ ...item, title: RETURNING_QUESTION_SECTIONS[index] })) : summaries;
+
   return (
     <div className="client-page questionnaire-review-page">
       <button className="client-back-button" onClick={onBack}>← 返回修改</button>
       <header className="client-page-heading"><h1>請確認填寫內容</h1><p>送出後不能自行修改。若有需要，請先返回對應區段調整。</p></header>
       <div className="questionnaire-review-list">
-        {summaries.map((item, index) => (
+        {orderedSummaries.map((item, index) => (
           <section key={item.title}>
             <header className="questionnaire-review-section-heading">
-              <div><span>{index + 1}／8</span><h2>{item.title}</h2></div>
+              <div><span>{index + 1}／{orderedSummaries.length}</span><h2>{item.title}</h2></div>
               <button className="review-edit-button" onClick={() => onEdit(index)}>修改</button>
             </header>
-            <dl className="questionnaire-review-details">
-              {item.details.map((detail) => (
-                <div key={`${item.title}-${detail.label}`}><dt>{detail.label}</dt><dd>{detail.value}</dd></div>
-              ))}
-            </dl>
+            <QuestionnaireDetails details={item.details} />
           </section>
         ))}
       </div>
@@ -5566,8 +5785,9 @@ function ChoiceRows({ name, value, values = [], options, multiple = false, onCha
   );
 }
 
-function ClientInput({ label, value, onChange, hint, suffix, inputMode, required = false }: { label: string; value: string; onChange: (value: string) => void; hint?: string; suffix?: string; inputMode?: "text" | "numeric" | "tel" | "email"; required?: boolean }) {
-  return <label className="client-field"><span>{label}{required && <em>必填</em>}</span><div className="client-input-wrap"><input value={value} inputMode={inputMode} onChange={(event) => onChange(event.target.value)} />{suffix && <b>{suffix}</b>}</div>{hint && <small>{hint}</small>}</label>;
+function ClientInput({ label, value, onChange, hint, suffix, inputMode, required = false, error }: { label: string; value: string; onChange: (value: string) => void; hint?: string; suffix?: string; inputMode?: "text" | "numeric" | "tel" | "email"; required?: boolean; error?: string }) {
+  const errorId = useId();
+  return <label className="client-field"><span>{label}{required && <em>必填</em>}</span><div className="client-input-wrap"><input value={value} inputMode={inputMode} onChange={(event) => onChange(event.target.value)} aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined} />{suffix && <b>{suffix}</b>}</div>{hint && <small>{hint}</small>}{error && <small id={errorId} className="form-error" role="alert">{error}</small>}</label>;
 }
 
 function ClientTextarea({ label, ariaLabel, value, onChange, errorId, required }: { label?: string; ariaLabel?: string; value: string; onChange: (value: string) => void; errorId?: string; required?: boolean }) {
@@ -5797,12 +6017,13 @@ function ClientFeedbackPage({ blend, form, submitted, onChange, onSubmit, onBack
   );
 }
 
-function ClientProfilePage({ profile, draft, editing, changes, onEdit, onDraftChange, onCancel, onSave, onLogout }: { profile: ClientProfile; draft: ClientProfile; editing: boolean; changes: ProfileChange[]; onEdit: () => void; onDraftChange: (profile: ClientProfile) => void; onCancel: () => void; onSave: () => void; onLogout: () => void }) {
+function ClientProfilePage({ profile, draft, editing, changes, onEdit, onDraftChange, onCancel, onSave, onLogout, onBackToQuestionnaire }: { profile: ClientProfile; draft: ClientProfile; editing: boolean; changes: ProfileChange[]; onEdit: () => void; onDraftChange: (profile: ClientProfile) => void; onCancel: () => void; onSave: () => void; onLogout: () => void; onBackToQuestionnaire?: () => void }) {
   function update(key: "name" | "phone" | "email" | "lineId", value: string) {
     onDraftChange({ ...draft, [key]: value });
   }
   return (
     <div className="client-page client-profile-page">
+      {onBackToQuestionnaire && <button className="client-back-button" onClick={onBackToQuestionnaire}>← 返回問卷</button>}
       <header className="client-page-heading profile-heading"><div><p className="client-kicker">CLI-06・我的資料</p><h1>我的資料</h1><p>這裡的修改只更新目前個案資料，不會改動過去已送出的問卷。</p></div>{!editing && <button className="client-secondary-button" onClick={onEdit}>編輯資料</button>}</header>
       {changes.length > 0 && !editing && <div className="client-profile-saved"><span>✓</span><div><strong>資料已更新</strong><p>芳療師端已建立「個案資料更新」提醒，並保存異動前／後內容。</p></div></div>}
       {editing ? (
