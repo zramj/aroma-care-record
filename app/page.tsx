@@ -176,7 +176,7 @@ type QuestionnaireData = {
   sleep: string;
   sleepIssues: string[];
   sleepOther: string;
-  stress: number;
+  stress: number | null;
   emotionNote: string;
   physiology: string[];
   physiologyOther: string;
@@ -821,6 +821,59 @@ const CLIENT_QUESTION_SECTIONS = [
   "療程使用同意",
 ] as const;
 
+const FIRST_QUESTIONNAIRE_LINE_ID_LABEL = "LINE ID（選填）";
+
+const FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS = [
+  {
+    step: 2, key: "allergy", detail: "allergyDetail",
+    title: "是否有已知過敏或曾因產品感到不舒服？",
+    options: ["沒有已知過敏", "有，請補充", "其他"],
+    detailLabel: "請描述過敏物、產品與當時情況",
+    summaryLabel: "過敏狀況", summaryDetail: "過敏補充",
+  },
+  {
+    step: 5, key: "medication", detail: "medicationDetail",
+    title: "目前是否有固定用藥？",
+    options: ["沒有", "有", "其他"],
+    detailLabel: "藥物名稱、使用頻率或其他補充",
+    summaryLabel: "固定用藥", summaryDetail: "用藥補充",
+  },
+  {
+    step: 5, key: "treatment", detail: "treatmentDetail",
+    title: "目前是否正在接受治療或定期追蹤？",
+    options: ["沒有", "有", "其他"],
+    detailLabel: "治療、追蹤項目與頻率",
+    summaryLabel: "治療或追蹤", summaryDetail: "治療補充",
+  },
+  {
+    step: 5, key: "surgery", detail: "surgeryDetail",
+    title: "是否有手術紀錄？",
+    options: ["沒有", "有", "其他"],
+    detailLabel: "手術時間、部位與目前狀況",
+    summaryLabel: "手術紀錄", summaryDetail: "手術補充",
+  },
+] as const;
+
+type FirstQuestionnaireRequiredQuestion = (typeof FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS)[number];
+
+function hasFirstQuestionnaireDetail(question: FirstQuestionnaireRequiredQuestion, data: QuestionnaireData) {
+  return data[question.key] === question.options[1] || data[question.key] === "其他";
+}
+
+function firstQuestionnaireIssue(question: FirstQuestionnaireRequiredQuestion, data: QuestionnaireData) {
+  if (!question.options.some((option) => option === data[question.key])) return "answer";
+  if (hasFirstQuestionnaireDetail(question, data) && !data[question.detail].trim()) return "detail";
+  return null;
+}
+
+function hasQuestionnaireConsent(data: QuestionnaireData) {
+  return data.consentAccuracy && data.consentCare && data.consentPrivacy;
+}
+
+function formatQuestionnaireStress(stress: QuestionnaireData["stress"]) {
+  return stress == null ? "未填寫" : `${stress}／10`;
+}
+
 const INITIAL_CLIENT_PROFILE: ClientProfile = {
   name: "林小姐",
   gender: "女性",
@@ -884,6 +937,19 @@ function cloneQuestionnaire(data: QuestionnaireData): QuestionnaireData {
     physiology: [...data.physiology],
     careNeeds: [...data.careNeeds],
   };
+}
+
+function prepareFirstQuestionnaireSubmission(data: QuestionnaireData): QuestionnaireData {
+  const submission = cloneQuestionnaire(data);
+  submission.lineId = data.lineId.trim();
+  for (const question of FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS) {
+    submission[question.detail] = hasFirstQuestionnaireDetail(question, data) ? data[question.detail].trim() : "";
+  }
+  if (data.gender !== "其他") submission.genderOther = "";
+  if (!data.sleepIssues.includes("其他")) submission.sleepOther = "";
+  if (!data.physiology.includes("其他")) submission.physiologyOther = "";
+  if (!data.careNeeds.includes("其他")) submission.careNeedsOther = "";
+  return submission;
 }
 
 function makeReturningQuestionnaire(previous: QuestionnaireData, profile: ClientProfile): QuestionnaireData {
@@ -1674,14 +1740,19 @@ export default function Home() {
   }
 
   function submitClientQuestionnaire() {
+    if (clientQuestionnaireSubmitted || !hasQuestionnaireConsent(clientQuestionnaire)
+      || FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS.some((question) => firstQuestionnaireIssue(question, clientQuestionnaire))) return;
+
+    const submittedData = prepareFirstQuestionnaireSubmission(clientQuestionnaire);
+    const now = new Date();
     const snapshot: QuestionnaireSnapshot = {
-      id: `questionnaire-${demoClient.id}-${Date.now()}`,
+      id: `questionnaire-${demoClient.id}-${now.getTime()}`,
       clientId: demoClient.id,
       serviceId: demoClientServiceId,
-      submittedAt: formatQuestionnaireSubmissionDate(new Date()),
-      data: cloneQuestionnaire(clientQuestionnaire),
+      submittedAt: formatQuestionnaireSubmissionDate(now),
+      data: submittedData,
     };
-    setQuestionnaireSnapshots((current) => [snapshot, ...current.filter((item) => item.serviceId !== demoClientServiceId)]);
+    setQuestionnaireSnapshots((current) => [snapshot, ...current]);
     const nextProfile: ClientProfile = {
       ...clientProfile,
       name: clientQuestionnaire.name || clientProfile.name,
@@ -1690,10 +1761,20 @@ export default function Home() {
       occupation: clientQuestionnaire.occupation || clientProfile.occupation,
       phone: clientQuestionnaire.phone,
       email: clientQuestionnaire.email,
-      lineId: clientQuestionnaire.lineId,
+      lineId: submittedData.lineId,
     };
+    if (demoClient.lineId !== nextProfile.lineId) {
+      const changedTime = now.toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      recordClientProfileChanges([{
+        field: "LINE ID",
+        before: demoClient.lineId || "未填寫",
+        after: nextProfile.lineId || "未填寫",
+        changedAt: `${snapshot.submittedAt} ${changedTime}`,
+      }]);
+    }
     setClientProfile(nextProfile);
     setClientProfileDraft(nextProfile);
+    setClientQuestionnaire(submittedData);
     setClientQuestionnaireSubmitted(true);
     setClientQuestionnaireReviewing(false);
     setClientQuestionnaireEditingStep(null);
@@ -1848,6 +1929,19 @@ export default function Home() {
     setClientProfileEditing(true);
   }
 
+  function recordClientProfileChanges(changes: ProfileChange[]) {
+    setClientProfileChanges((current) => [...changes, ...current]);
+    setInternalNotes((current) => ({
+      ...current,
+      [demoClient.id]: [{
+        id: `${demoClient.id}-profile-${Date.now()}`,
+        content: `個案資料更新：${changes.map((change) => `${change.field}「${change.before}」→「${change.after}」`).join("；")}`,
+        time: "剛剛・系統提醒",
+      }, ...(current[demoClient.id] ?? [])],
+    }));
+    setProfileUpdateClientId(demoClient.id);
+  }
+
   function saveClientProfile() {
     const labels: Record<"name" | "phone" | "email" | "lineId", string> = {
       name: "姓名",
@@ -1868,7 +1962,7 @@ export default function Home() {
       setClientProfileEditing(false);
       return;
     }
-    setClientProfileChanges((current) => [...changes, ...current]);
+    recordClientProfileChanges(changes);
     setClientProfile(clientProfileDraft);
     setClients((current) => current.map((client) => client.id === demoClient.id ? {
       ...client,
@@ -1878,15 +1972,6 @@ export default function Home() {
       lineId: clientProfileDraft.lineId,
       lastUpdated: "剛剛",
     } : client));
-    setInternalNotes((current) => ({
-      ...current,
-      [demoClient.id]: [{
-        id: `${demoClient.id}-profile-${Date.now()}`,
-        content: `個案資料更新：${changes.map((change) => `${change.field}「${change.before}」→「${change.after}」`).join("；")}`,
-        time: "剛剛・系統提醒",
-      }, ...(current[demoClient.id] ?? [])],
-    }));
-    setProfileUpdateClientId(demoClient.id);
     setClientProfileEditing(false);
   }
 
@@ -2104,8 +2189,8 @@ export default function Home() {
   }
 
   function createClient(client: Client, note?: string, serviceStart?: string) {
-    const profile = profileFromClient(client);
-    const questionnaire = makeFirstQuestionnaire(profile);
+    const profile = { ...profileFromClient(client), gender: "未填寫" };
+    const questionnaire = { ...makeFirstQuestionnaire(profile), stress: null };
     setClients((current) => [client, ...current]);
     setActiveClientId(client.id);
     setDemoClientId(client.id);
@@ -3185,7 +3270,7 @@ function ClientDetailPage({
   };
   const questionnairePhysiology = questionnaireData ? [
     { label: "睡眠", value: questionnaireData.sleep || "未填寫" },
-    { label: "壓力", value: `${questionnaireData.stress}／10` },
+    { label: "壓力", value: formatQuestionnaireStress(questionnaireData.stress) },
     { label: "本次需求", value: [...questionnaireData.careNeeds, questionnaireData.careNeedsOther].filter(Boolean).join("、") || "未填寫" },
     { label: "過敏／不適", value: [questionnaireData.allergy, questionnaireData.allergyDetail].filter(Boolean).join("・") || "未填寫" },
   ] : [];
@@ -3585,7 +3670,7 @@ function HistoricalServiceDetailPage({
   const questionnaire = service.questionnaire.data;
   const physiology = [
     { label: "睡眠", value: questionnaire.sleep || "未填寫" },
-    { label: "壓力", value: `${questionnaire.stress}／10` },
+    { label: "壓力", value: formatQuestionnaireStress(questionnaire.stress) },
     { label: "本次需求", value: [...questionnaire.careNeeds, questionnaire.careNeedsOther].filter(Boolean).join("、") || "未填寫" },
     { label: "過敏／不適", value: [questionnaire.allergy, questionnaire.allergyDetail].filter(Boolean).join("・") || "未填寫" },
   ];
@@ -3764,7 +3849,7 @@ function PhysiologyReviewPage({
       title: "睡眠、壓力與情緒",
       details: [
         { label: "睡眠狀況", value: display(data.sleep) },
-        { label: "壓力程度", value: `${data.stress}／10` },
+        { label: "壓力程度", value: formatQuestionnaireStress(data.stress) },
         { label: "睡眠情況", value: joinValues(data.sleepIssues, data.sleepOther), wide: true },
         { label: "情緒或壓力補充", value: display(data.emotionNote), wide: true },
       ],
@@ -4856,30 +4941,60 @@ function ClientQuestionnairePage({
   onSubmit: () => void;
   onBackHome: () => void;
 }) {
+  const [invalidQuestion, setInvalidQuestion] = useState<FirstQuestionnaireRequiredQuestion | null>(null);
+  const showErrors = invalidQuestion?.step === step;
+  const consentComplete = hasQuestionnaireConsent(data);
+
+  useEffect(() => {
+    if (!invalidQuestion || invalidQuestion.step !== step || reviewing) return;
+    const field = document.getElementById(`first-questionnaire-${invalidQuestion.key}`);
+    const control = field?.querySelector<HTMLElement>("textarea[aria-invalid='true']") ?? field?.querySelector("input");
+    control?.focus({ preventScroll: true });
+    field?.scrollIntoView({ block: "center" });
+  }, [invalidQuestion, reviewing, step]);
+
   function toggleList<K extends "lifestyle" | "skin" | "sleepIssues" | "physiology" | "careNeeds">(key: K, value: string) {
     const current = data[key];
     onChange(key, (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]) as QuestionnaireData[K]);
   }
 
+  function validateQuestions(targetStep?: number) {
+    const question = FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS.find((item) =>
+      (targetStep === undefined || item.step === targetStep) && firstQuestionnaireIssue(item, data),
+    );
+    if (!question) {
+      setInvalidQuestion(null);
+      return true;
+    }
+    setInvalidQuestion({ ...question });
+    onStepChange(question.step);
+    if (reviewing) onEditingStepChange(question.step);
+    onReviewChange(false);
+    return false;
+  }
+
   function goNext() {
+    if (step === 7 && !consentComplete) return;
+    if (!validateQuestions(step === 7 ? undefined : step)) return;
     if (step < 7) onStepChange(step + 1);
     else onReviewChange(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function goBack() {
+    setInvalidQuestion(null);
     if (step === 0) onBackHome();
     else onStepChange(step - 1);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function confirmEdit() {
+    if (step === 7 && !consentComplete) return;
+    if (!validateQuestions(step)) return;
     onEditingStepChange(null);
     onReviewChange(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
-
-  const consentComplete = data.consentAccuracy && data.consentCare && data.consentPrivacy;
 
   if (submitted) {
     return (
@@ -4894,6 +5009,7 @@ function ClientQuestionnairePage({
       <QuestionnaireReview
         data={data}
         onEdit={(targetStep) => {
+          setInvalidQuestion(null);
           onStepChange(targetStep);
           onEditingStepChange(targetStep);
           onReviewChange(false);
@@ -4903,7 +5019,9 @@ function ClientQuestionnairePage({
           onEditingStepChange(null);
           onReviewChange(false);
         }}
-        onSubmit={onSubmit}
+        onSubmit={() => {
+          if (validateQuestions() && consentComplete) onSubmit();
+        }}
       />
     );
   }
@@ -4911,16 +5029,15 @@ function ClientQuestionnairePage({
   return (
     <div className="client-page questionnaire-page">
       <header className="questionnaire-heading">
-        <div><p className="client-kicker">CLI-02・第一次生理概況</p><span>{editingStep !== null ? "正在修改" : "已自動儲存"}</span></div>
         <p>{editingStep !== null ? "正在修改第" : "第"} {step + 1}／8 部分</p>
         <h1>{CLIENT_QUESTION_SECTIONS[step]}</h1>
-        <div className="question-progress" aria-label={`問卷進度：第 ${step + 1} 部分，共 8 部分`}>{CLIENT_QUESTION_SECTIONS.map((section, index) => <span className={index <= step ? "filled" : ""} key={section} />)}</div>
+        <div className="question-progress" role="progressbar" aria-label="問卷進度" aria-valuemin={0} aria-valuemax={CLIENT_QUESTION_SECTIONS.length} aria-valuenow={step + 1}>{CLIENT_QUESTION_SECTIONS.map((section, index) => <span className={index <= step ? "filled" : ""} key={section} />)}</div>
       </header>
 
       <section className="questionnaire-surface">
         {step === 0 && (
           <>
-            <QuestionIntro title="先確認你的基本資料" description="這些資料只用於辨識本次服務與後續聯絡。" />
+            <p className="first-questionnaire-guidance">這些資料只用於辨識本次服務與後續聯絡。</p>
             <div className="client-form-grid">
               <ClientInput label="姓名" value={data.name} onChange={(value) => onChange("name", value)} required />
               <QuestionBlock title="性別">
@@ -4931,14 +5048,14 @@ function ClientQuestionnairePage({
               <ClientInput label="職業" value={data.occupation} onChange={(value) => onChange("occupation", value)} />
               <ClientInput label="電話" value={data.phone} onChange={(value) => onChange("phone", value)} inputMode="tel" />
               <ClientInput label="Email" value={data.email} onChange={(value) => onChange("email", value)} inputMode="email" />
-              <ClientInput label="LINE ID" value={data.lineId} onChange={(value) => onChange("lineId", value)} hint="若未設定可留白。" />
+              <ClientInput label={FIRST_QUESTIONNAIRE_LINE_ID_LABEL} value={data.lineId} onChange={(value) => onChange("lineId", value)} hint="供芳療師聯絡使用，若未設定可留白。" />
             </div>
           </>
         )}
 
         {step === 1 && (
           <>
-            <QuestionIntro title="飲食與日常生活" description="請依最近一個月的日常狀況選擇。" />
+            <p className="first-questionnaire-guidance">請依最近一個月的日常狀況選擇。</p>
             <QuestionBlock title="平常的飲食方式">
               <ChoiceRows name="diet" value={data.diet} options={["一般飲食", "蛋奶素", "全素", "海鮮素"]} onChange={(value) => onChange("diet", value)} />
             </QuestionBlock>
@@ -4950,20 +5067,15 @@ function ClientQuestionnairePage({
 
         {step === 2 && (
           <>
-            <QuestionIntro title="肌膚與過敏狀況" description="系統只整理你提供的內容，不會自動判斷安全或不安全。" />
             <QuestionBlock title="目前的肌膚狀況（可複選）">
               <ChoiceRows multiple values={data.skin} options={["一般膚質", "偏乾", "偏油", "容易敏感", "有傷口或發炎部位"]} onToggle={(value) => toggleList("skin", value)} />
-            </QuestionBlock>
-            <QuestionBlock title="是否有已知過敏或曾因產品感到不舒服？">
-              <ChoiceRows name="allergy" value={data.allergy} options={["沒有已知過敏", "有，請補充", "其他"]} onChange={(value) => onChange("allergy", value)} />
-              {(data.allergy === "有，請補充" || data.allergy === "其他") && <ClientTextarea label="請描述過敏物、產品與當時情況" value={data.allergyDetail} onChange={(value) => onChange("allergyDetail", value)} />}
             </QuestionBlock>
           </>
         )}
 
         {step === 3 && (
           <>
-            <QuestionIntro title="睡眠、壓力與情緒" description="依最近兩週最常出現的狀況填寫即可。" />
+            <p className="first-questionnaire-guidance">依最近兩週最常出現的狀況填寫即可。</p>
             <QuestionBlock title="最近的睡眠狀況">
               <ChoiceRows name="sleep" value={data.sleep} options={["大致睡得不錯", "偶爾睡不好", "經常睡不好"]} onChange={(value) => onChange("sleep", value)} />
             </QuestionBlock>
@@ -4971,8 +5083,17 @@ function ClientQuestionnairePage({
               <ChoiceRows multiple values={data.sleepIssues} options={["入睡需要較長時間", "夜間容易醒來", "太早醒來", "起床後仍覺得疲累", "其他"]} onToggle={(value) => toggleList("sleepIssues", value)} />
               {data.sleepIssues.includes("其他") && <ClientInput label="其他睡眠情況" value={data.sleepOther} onChange={(value) => onChange("sleepOther", value)} />}
             </QuestionBlock>
-            <QuestionBlock title="目前的壓力程度" description="請上下滑動選擇 0～10，0 代表很低，10 代表很高。">
-              <label className="stress-wheel-wrap"><span className="sr-only">壓力程度</span><select className="stress-wheel" size={5} value={data.stress} onChange={(event) => onChange("stress", Number(event.target.value))}>{Array.from({ length: 11 }, (_, value) => <option value={value} key={value}>{value}{value === 0 ? "　很低" : value === 10 ? "　很高" : ""}</option>)}</select><strong>目前選擇：{data.stress}</strong></label>
+            <QuestionBlock title="目前的壓力程度" descriptionId="first-questionnaire-stress-scale">
+              <div className="first-questionnaire-stress-grid">
+                {Array.from({ length: 10 }, (_, index) => index + 1).map((value) => (
+                  <label key={value}>
+                    <input className="sr-only" type="radio" name="first-questionnaire-stress" value={value} checked={data.stress === value} onChange={() => onChange("stress", value)} />
+                    <span>{value}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="first-questionnaire-stress-scale" id="first-questionnaire-stress-scale"><span>1 — 壓力很低</span><span>10 — 壓力很高</span></div>
+              {data.stress === 0 && <p className="first-questionnaire-guidance">原填寫值：0／10</p>}
             </QuestionBlock>
             <ClientTextarea label="近期情緒或壓力補充（選填）" value={data.emotionNote} onChange={(value) => onChange("emotionNote", value)} />
           </>
@@ -4980,7 +5101,6 @@ function ClientQuestionnairePage({
 
         {step === 4 && (
           <>
-            <QuestionIntro title="生理狀況與特殊提醒" description="請選擇希望芳療師在本次服務前知道的內容。" />
             <QuestionBlock title="目前或近期的狀況（可複選）">
               <ChoiceRows multiple values={data.physiology} options={["肩頸容易緊繃", "容易頭痛", "消化狀況不穩定", "懷孕或哺乳中", "近期正在生理期", "有慢性疾病追蹤", "其他"]} onToggle={(value) => toggleList("physiology", value)} />
               {data.physiology.includes("其他") && <ClientTextarea label="其他生理狀況或提醒" value={data.physiologyOther} onChange={(value) => onChange("physiologyOther", value)} />}
@@ -4988,27 +5108,13 @@ function ClientQuestionnairePage({
           </>
         )}
 
-        {step === 5 && (
-          <>
-            <QuestionIntro title="用藥、治療與手術紀錄" description="請提供目前或過去與本次照護相關的資訊，芳療師會親自確認。" />
-            <QuestionBlock title="目前是否有固定用藥？">
-              <ChoiceRows name="medication" value={data.medication} options={["沒有", "有", "其他"]} onChange={(value) => onChange("medication", value)} />
-              {data.medication !== "沒有" && <ClientTextarea label="藥物名稱、使用頻率或其他補充" value={data.medicationDetail} onChange={(value) => onChange("medicationDetail", value)} />}
-            </QuestionBlock>
-            <QuestionBlock title="目前是否正在接受治療或定期追蹤？">
-              <ChoiceRows name="treatment" value={data.treatment} options={["沒有", "有", "其他"]} onChange={(value) => onChange("treatment", value)} />
-              {data.treatment !== "沒有" && <ClientTextarea label="治療、追蹤項目與頻率" value={data.treatmentDetail} onChange={(value) => onChange("treatmentDetail", value)} />}
-            </QuestionBlock>
-            <QuestionBlock title="是否有手術紀錄？">
-              <ChoiceRows name="surgery" value={data.surgery} options={["沒有", "有", "其他"]} onChange={(value) => onChange("surgery", value)} />
-              {data.surgery !== "沒有" && <ClientTextarea label="手術時間、部位與目前狀況" value={data.surgeryDetail} onChange={(value) => onChange("surgeryDetail", value)} />}
-            </QuestionBlock>
-          </>
-        )}
+        {step === 5 && <p className="first-questionnaire-guidance">請提供與本次照護相關的資訊。若不清楚詳細名稱，可用自己的話描述，芳療師會親自確認。</p>}
+        {FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS.filter((question) => question.step === step).map((question) => (
+          <FirstQuestionnaireRequiredField key={question.key} question={question} data={data} showErrors={showErrors} onChange={onChange} />
+        ))}
 
         {step === 6 && (
           <>
-            <QuestionIntro title="本次芳香照護需求" description="請告訴芳療師你最希望被照顧的日常情境。" />
             <QuestionBlock title="希望的照護方向（可複選）">
               <ChoiceRows multiple values={data.careNeeds} options={["睡前放鬆", "舒緩工作後的緊繃感", "白天提振精神", "建立日常休息儀式", "其他"]} onToggle={(value) => toggleList("careNeeds", value)} />
               {data.careNeeds.includes("其他") && <ClientInput label="其他照護需求" value={data.careNeedsOther} onChange={(value) => onChange("careNeedsOther", value)} />}
@@ -5021,20 +5127,19 @@ function ClientQuestionnairePage({
 
         {step === 7 && (
           <>
-            <QuestionIntro title="療程使用同意" description="勾選前，請確認你了解這份資料的用途與芳香照護範圍。" />
             <div className="consent-choice-list">
               <label><input type="checkbox" checked={data.consentAccuracy} onChange={(event) => onChange("consentAccuracy", event.target.checked)} /><span><strong>我確認以上資料依目前所知如實填寫</strong><small>若資料有變動，會主動告知芳療師。</small></span></label>
               <label><input type="checkbox" checked={data.consentCare} onChange={(event) => onChange("consentCare", event.target.checked)} /><span><strong>我了解芳香照護不取代醫療診斷或治療</strong><small>如有醫療需求，應諮詢合格醫療專業人員。</small></span></label>
               <label><input type="checkbox" checked={data.consentPrivacy} onChange={(event) => onChange("consentPrivacy", event.target.checked)} /><span><strong>我同意依本次服務目的蒐集與使用資料</strong><small>完整內容可從下方閱讀。</small></span></label>
             </div>
-            <button className="privacy-link-card" onClick={onPrivacy}><span aria-hidden="true">▤</span><span><strong>個人資料蒐集與使用說明</strong><small>另開純閱讀頁，不列入 8 個步驟</small></span><Chevron /></button>
+            <button className="privacy-link-card" onClick={onPrivacy}><span aria-hidden="true">▤</span><span><strong>個人資料蒐集與使用說明</strong></span><Chevron /></button>
           </>
         )}
       </section>
 
       {editingStep !== null ? (
         <footer className="questionnaire-actions questionnaire-edit-actions">
-          <button className="client-primary-button" onClick={confirmEdit}>確認修改</button>
+          <button className="client-primary-button" onClick={confirmEdit} disabled={step === 7 && !consentComplete}>確認修改</button>
         </footer>
       ) : (
         <footer className="questionnaire-actions">
@@ -5043,6 +5148,27 @@ function ClientQuestionnairePage({
         </footer>
       )}
     </div>
+  );
+}
+
+function FirstQuestionnaireRequiredField({ question, data, showErrors, onChange }: {
+  question: FirstQuestionnaireRequiredQuestion;
+  data: QuestionnaireData;
+  showErrors: boolean;
+  onChange: <K extends keyof QuestionnaireData>(key: K, value: QuestionnaireData[K]) => void;
+}) {
+  const id = `first-questionnaire-${question.key}`;
+  const errorId = `${id}-error`;
+  const issue = showErrors ? firstQuestionnaireIssue(question, data) : null;
+
+  return (
+    <QuestionBlock title={question.title} id={id} descriptionId={issue === "answer" ? errorId : undefined} invalid={issue === "answer"}>
+      <ChoiceRows name={question.key} value={data[question.key]} options={question.options} onChange={(value) => onChange(question.key, value)} required />
+      {hasFirstQuestionnaireDetail(question, data) && (
+        <ClientTextarea label={question.detailLabel} value={data[question.detail]} onChange={(value) => onChange(question.detail, value)} errorId={issue === "detail" ? errorId : undefined} required />
+      )}
+      {issue && <p className="form-error first-questionnaire-error" id={errorId} role="alert">{issue === "answer" ? "請選擇一個答案。" : "請填寫補充內容。"}</p>}
+    </QuestionBlock>
   );
 }
 
@@ -5185,7 +5311,7 @@ function ClientUpdatePhysiologyPage({
         <header><span>06</span><div><h2>本次重新填寫</h2><p>以下內容每次服務都需要重新確認。</p></div></header>
         <QuestionBlock title="最近的睡眠狀況"><ChoiceRows name="update-sleep" value={data.sleep} options={["大致睡得不錯", "偶爾睡不好", "經常睡不好"]} onChange={(value) => onChange("sleep", value)} /></QuestionBlock>
         <QuestionBlock title="較常遇到的睡眠情況（可複選）"><ChoiceRows multiple values={data.sleepIssues} options={["入睡需要較長時間", "夜間容易醒來", "太早醒來", "起床後仍覺得疲累", "其他"]} onToggle={(value) => toggleList("sleepIssues", value)} />{data.sleepIssues.includes("其他") && <ClientInput label="其他睡眠情況" value={data.sleepOther} onChange={(value) => onChange("sleepOther", value)} />}</QuestionBlock>
-        <QuestionBlock title="目前的壓力程度" description="0 代表很低，10 代表很高。"><label className="stress-wheel-wrap"><span className="sr-only">壓力程度</span><select className="stress-wheel" size={5} value={data.stress} onChange={(event) => onChange("stress", Number(event.target.value))}>{Array.from({ length: 11 }, (_, value) => <option value={value} key={value}>{value}{value === 0 ? "　很低" : value === 10 ? "　很高" : ""}</option>)}</select><strong>目前選擇：{data.stress}</strong></label></QuestionBlock>
+        <QuestionBlock title="目前的壓力程度" description="0 代表很低，10 代表很高。"><label className="stress-wheel-wrap"><span className="sr-only">壓力程度</span><select className="stress-wheel" size={5} value={data.stress ?? undefined} onChange={(event) => onChange("stress", Number(event.target.value))}>{Array.from({ length: 11 }, (_, value) => <option value={value} key={value}>{value}{value === 0 ? "　很低" : value === 10 ? "　很高" : ""}</option>)}</select><strong>目前選擇：{data.stress}</strong></label></QuestionBlock>
         <ClientTextarea label="近期情緒或壓力補充" value={data.emotionNote} onChange={(value) => onChange("emotionNote", value)} />
         <QuestionBlock title="本次芳香照護需求（可複選）"><ChoiceRows multiple values={data.careNeeds} options={["睡前放鬆", "舒緩工作後的緊繃感", "白天提振精神", "建立日常休息儀式", "其他"]} onToggle={(value) => toggleList("careNeeds", value)} />{data.careNeeds.includes("其他") && <ClientInput label="其他照護需求" value={data.careNeedsOther} onChange={(value) => onChange("careNeedsOther", value)} />}</QuestionBlock>
         <ClientInput label="喜歡的香氣或感覺" value={data.scentPreference} onChange={(value) => onChange("scentPreference", value)} />
@@ -5238,17 +5364,22 @@ function CarryForwardConfirmation({
 function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: QuestionnaireData; onEdit: (step: number) => void; onBack: () => void; onSubmit: () => void }) {
   const display = (value: string) => value.trim() || "未填寫";
   const displayList = (values: string[]) => values.length ? values.join("、") : "未勾選";
+  const healthDetails = (step: number) => FIRST_QUESTIONNAIRE_REQUIRED_QUESTIONS.filter((question) => question.step === step).flatMap((question) => [
+    { label: question.summaryLabel, value: display(data[question.key]) },
+    ...(hasFirstQuestionnaireDetail(question, data) ? [{ label: question.summaryDetail, value: display(data[question.detail]) }] : []),
+  ]);
   const summaries = [
     {
       title: "基本資料",
       details: [
         { label: "姓名", value: display(data.name) },
-        { label: "性別", value: data.gender === "其他" ? display(data.genderOther) : display(data.gender) },
+        { label: "性別", value: display(data.gender) },
+        ...(data.gender === "其他" ? [{ label: "請填寫性別", value: display(data.genderOther) }] : []),
         { label: "年齡", value: data.age ? `${data.age} 歲` : "未填寫" },
         { label: "職業", value: display(data.occupation) },
         { label: "電話", value: display(data.phone) },
         { label: "Email", value: display(data.email) },
-        { label: "LINE ID", value: display(data.lineId) },
+        { label: FIRST_QUESTIONNAIRE_LINE_ID_LABEL, value: display(data.lineId) },
       ],
     },
     {
@@ -5262,8 +5393,7 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
       title: "肌膚與過敏狀況",
       details: [
         { label: "肌膚狀況", value: displayList(data.skin) },
-        { label: "過敏狀況", value: display(data.allergy) },
-        { label: "過敏補充", value: display(data.allergyDetail) },
+        ...healthDetails(2),
       ],
     },
     {
@@ -5271,7 +5401,8 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
       details: [
         { label: "睡眠狀況", value: display(data.sleep) },
         { label: "睡眠情況", value: displayList(data.sleepIssues) },
-        { label: "壓力程度", value: `${data.stress}／10` },
+        ...(data.sleepIssues.includes("其他") ? [{ label: "其他睡眠情況", value: display(data.sleepOther) }] : []),
+        { label: "壓力程度", value: formatQuestionnaireStress(data.stress) },
         { label: "情緒或壓力補充", value: display(data.emotionNote) },
       ],
     },
@@ -5279,24 +5410,18 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
       title: "生理狀況與特殊提醒",
       details: [
         { label: "近期狀況", value: displayList(data.physiology) },
-        { label: "其他補充", value: display(data.physiologyOther) },
+        ...(data.physiology.includes("其他") ? [{ label: "其他補充", value: display(data.physiologyOther) }] : []),
       ],
     },
     {
       title: "用藥、治療與手術紀錄",
-      details: [
-        { label: "固定用藥", value: display(data.medication) },
-        { label: "用藥補充", value: display(data.medicationDetail) },
-        { label: "治療或追蹤", value: display(data.treatment) },
-        { label: "治療補充", value: display(data.treatmentDetail) },
-        { label: "手術紀錄", value: display(data.surgery) },
-        { label: "手術補充", value: display(data.surgeryDetail) },
-      ],
+      details: healthDetails(5),
     },
     {
       title: "芳香照護需求",
       details: [
         { label: "照護方向", value: displayList(data.careNeeds) },
+        ...(data.careNeeds.includes("其他") ? [{ label: "其他照護需求", value: display(data.careNeedsOther) }] : []),
         { label: "喜歡的香氣", value: display(data.scentPreference) },
         { label: "想避免的氣味", value: display(data.avoidScents) },
         { label: "其他補充", value: display(data.additionalNote) },
@@ -5314,7 +5439,7 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
   return (
     <div className="client-page questionnaire-review-page">
       <button className="client-back-button" onClick={onBack}>← 返回修改</button>
-      <header className="client-page-heading"><p className="client-kicker">CLI-02・送出前確認</p><h1>請確認填寫內容</h1><p>送出後不能自行修改。若有需要，請先返回對應區段調整。</p></header>
+      <header className="client-page-heading"><h1>請確認填寫內容</h1><p>送出後不能自行修改。若有需要，請先返回對應區段調整。</p></header>
       <div className="questionnaire-review-list">
         {summaries.map((item, index) => (
           <section key={item.title}>
@@ -5331,7 +5456,7 @@ function QuestionnaireReview({ data, onEdit, onBack, onSubmit }: { data: Questio
         ))}
       </div>
       <div className="submit-boundary-note"><strong>送出後會發生什麼事？</strong><p>芳療師會收到「生理概況待確認」提醒。這份問卷與同意內容會保存為本次服務的歷史版本。</p></div>
-      <footer className="questionnaire-actions review-submit-actions"><button className="client-secondary-button" onClick={onBack}>返回修改</button><button className="client-primary-button" onClick={onSubmit}>確認送出</button></footer>
+      <footer className="questionnaire-actions review-submit-actions"><button className="client-secondary-button" onClick={onBack}>返回修改</button><button className="client-primary-button" onClick={onSubmit} disabled={!hasQuestionnaireConsent(data)}>確認送出</button></footer>
     </div>
   );
 }
@@ -5368,7 +5493,7 @@ function ClientSubmittedQuestionnaire({ data, submittedAt }: { data: Questionnai
       details: [
         { label: "睡眠狀況", value: display(data.sleep) },
         { label: "睡眠情況", value: displayList(data.sleepIssues) },
-        { label: "壓力程度", value: `${data.stress}／10` },
+        { label: "壓力程度", value: formatQuestionnaireStress(data.stress) },
         { label: "情緒或壓力補充", value: display(data.emotionNote) },
       ],
     },
@@ -5426,20 +5551,16 @@ function ClientSubmittedQuestionnaire({ data, submittedAt }: { data: Questionnai
   );
 }
 
-function QuestionIntro({ title, description }: { title: string; description: string }) {
-  return <div className="question-intro"><h2>{title}</h2><p>{description}</p></div>;
+function QuestionBlock({ title, description, children, id, descriptionId, invalid }: { title: string; description?: string; children: ReactNode; id?: string; descriptionId?: string; invalid?: boolean }) {
+  return <fieldset className="question-block" id={id} aria-describedby={descriptionId} aria-invalid={invalid || undefined}><legend>{title}</legend>{description && <p>{description}</p>}{children}</fieldset>;
 }
 
-function QuestionBlock({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
-  return <fieldset className="question-block"><legend>{title}</legend>{description && <p>{description}</p>}{children}</fieldset>;
-}
-
-function ChoiceRows({ name, value, values = [], options, multiple = false, onChange, onToggle }: { name?: string; value?: string; values?: string[]; options: string[]; multiple?: boolean; onChange?: (value: string) => void; onToggle?: (value: string) => void }) {
+function ChoiceRows({ name, value, values = [], options, multiple = false, onChange, onToggle, required }: { name?: string; value?: string; values?: string[]; options: readonly string[]; multiple?: boolean; onChange?: (value: string) => void; onToggle?: (value: string) => void; required?: boolean }) {
   return (
     <div className="choice-rows">
       {options.map((option) => {
         const checked = multiple ? values.includes(option) : value === option;
-        return <label className={checked ? "selected" : ""} key={option}><input type={multiple ? "checkbox" : "radio"} name={name} checked={checked} onChange={() => multiple ? onToggle?.(option) : onChange?.(option)} /><span>{option}</span><b aria-hidden="true">{checked ? "✓" : ""}</b></label>;
+        return <label className={checked ? "selected" : ""} key={option}><input type={multiple ? "checkbox" : "radio"} name={name} checked={checked} onChange={() => multiple ? onToggle?.(option) : onChange?.(option)} required={required} /><span>{option}</span><b aria-hidden="true">{checked ? "✓" : ""}</b></label>;
       })}
     </div>
   );
@@ -5449,8 +5570,8 @@ function ClientInput({ label, value, onChange, hint, suffix, inputMode, required
   return <label className="client-field"><span>{label}{required && <em>必填</em>}</span><div className="client-input-wrap"><input value={value} inputMode={inputMode} onChange={(event) => onChange(event.target.value)} />{suffix && <b>{suffix}</b>}</div>{hint && <small>{hint}</small>}</label>;
 }
 
-function ClientTextarea({ label, ariaLabel, value, onChange }: { label?: string; ariaLabel?: string; value: string; onChange: (value: string) => void }) {
-  return <label className="client-field">{label && <span>{label}</span>}<textarea aria-label={ariaLabel ?? label} rows={4} value={value} onChange={(event) => onChange(event.target.value)} /></label>;
+function ClientTextarea({ label, ariaLabel, value, onChange, errorId, required }: { label?: string; ariaLabel?: string; value: string; onChange: (value: string) => void; errorId?: string; required?: boolean }) {
+  return <label className="client-field">{label && <span>{label}</span>}<textarea aria-label={ariaLabel ?? label} aria-describedby={errorId} aria-invalid={errorId ? true : undefined} rows={4} value={value} onChange={(event) => onChange(event.target.value)} required={required} /></label>;
 }
 
 function ClientCarePage({

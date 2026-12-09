@@ -1124,17 +1124,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .client-bottom-nav button.active > span { background: #d1ddd5; }
 
 .questionnaire-heading { margin-bottom: 20px; }
-.questionnaire-heading > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.questionnaire-heading > div:first-child > span { padding: 4px 8px; border-radius: 7px; background: #edf0ed; color: #7d8581; font-size: 14px; }
-.questionnaire-heading > p { margin: 27px 0 2px; color: var(--primary); font-size: 14px; font-weight: 700; }
+.questionnaire-heading > p { margin: 0 0 2px; color: var(--primary); font-size: 14px; font-weight: 700; }
 .questionnaire-heading h1 { margin: 0 0 16px; font-family: Georgia, "Noto Serif TC", serif; font-size: 28px; font-weight: 500; }
 .question-progress { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
 .question-progress span { height: 5px; border-radius: 999px; background: #dfe3df; }
 .question-progress span.filled { background: var(--floating-bluegreen-strong); }
 .questionnaire-surface { padding: 23px 20px; border: 1px solid var(--border); border-radius: 18px; background: #fff; box-shadow: var(--shadow); }
-.question-intro { padding-bottom: 20px; border-bottom: 1px solid var(--border); }
-.question-intro h2 { margin: 0 0 4px; font-size: 20px; }
-.question-intro p { margin: 0; color: var(--secondary); font-size: 14px; }
+.questionnaire-page .questionnaire-surface > :first-child,
+.questionnaire-page .questionnaire-surface > .client-form-grid { margin-top: 0; }
+.first-questionnaire-guidance { margin: 0 0 16px; color: var(--secondary); font-size: 14px; }
+.first-questionnaire-guidance + .question-block { margin-top: 16px; }
+.questionnaire-page .question-block > .first-questionnaire-error { margin: 8px 0 0; color: #855c50; }
+.questionnaire-page .client-field textarea[aria-invalid="true"] { border-color: #855c50; }
 .question-block { min-width: 0; margin: 25px 0 0; padding: 0; border: 0; }
 .question-block legend { width: 100%; margin: 0 0 10px; padding: 0; font-size: 16px; font-weight: 700; }
 .question-block > p { margin: -5px 0 11px; color: var(--secondary); font-size: 14px; }
@@ -1159,6 +1160,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .stress-wheel { width: min(100%, 260px); height: 178px; padding: 9px; border: 1px solid #d5dbd7; border-radius: 12px; background: #fff; color: var(--text); font-size: 18px; text-align: center; }
 .stress-wheel option { padding: 7px 9px; }
 .stress-wheel-wrap strong { color: var(--primary-deep); font-size: 15px; }
+.first-questionnaire-stress-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.first-questionnaire-stress-grid label { position: relative; cursor: pointer; }
+.first-questionnaire-stress-grid span { display: grid; min-height: 44px; place-items: center; border: 1px solid #dfe3df; border-radius: 11px; background: #fff; color: var(--text); }
+.first-questionnaire-stress-grid label:hover span { background: #fafbf9; }
+.first-questionnaire-stress-grid input:checked + span { border-color: var(--primary); background: var(--primary); color: #fff; }
+.first-questionnaire-stress-grid input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+.first-questionnaire-stress-scale { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--secondary); font-size: 14px; }
+.first-questionnaire-stress-scale + .first-questionnaire-guidance { margin: 8px 0 0; }
 .consent-choice-list { display: grid; gap: 10px; margin-top: 23px; }
 .consent-choice-list label { display: grid; grid-template-columns: 21px 1fr; align-items: start; gap: 11px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; cursor: pointer; }
 .consent-choice-list input { width: 19px; height: 19px; margin: 3px 0 0; accent-color: var(--primary); }
@@ -1192,6 +1201,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .questionnaire-review-details > div:last-child { border-bottom: 0; }
 .questionnaire-review-details dt { color: #7e8782; font-size: 14px; }
 .questionnaire-review-details dd { min-width: 0; margin: 0; color: #464e4a; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+.questionnaire-review-page .questionnaire-review-details dt { color: var(--secondary); font-size: 14px; font-weight: 400; line-height: 1.65; }
+.questionnaire-review-page .questionnaire-review-details dd { color: #464e4a; font-size: 15px; font-weight: 400; }
 .questionnaire-edit-actions { grid-template-columns: 1fr; }
 .submit-boundary-note { margin-top: 18px; padding: 15px 17px; border-left: 4px solid var(--floating-bluegreen-strong); border-radius: 0 12px 12px 0; background: var(--floating-bluegreen); }
 .submit-boundary-note strong { font-size: 15px; }
